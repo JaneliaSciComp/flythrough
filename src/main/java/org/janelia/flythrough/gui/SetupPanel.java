@@ -49,6 +49,7 @@ import javax.swing.SwingWorker;
 import javax.swing.TransferHandler;
 
 import org.janelia.flythrough.MovieConfig;
+import org.janelia.flythrough.core.DatasetDefaults;
 import org.janelia.flythrough.core.MovieViewer;
 
 import bdv.util.BdvStackSource;
@@ -79,8 +80,8 @@ public class SetupPanel extends JFrame {
 		private final JTextField moviePath = new JTextField(36);
 		private final JTextField expansionFactor = new JTextField("1.0", 8);
 		private final JTextField voxelSize = new JTextField("", 12);
-		private final JTextField screenWidth = new JTextField("1050", 8);
-		private final JTextField screenHeight = new JTextField("750", 8);
+		private final JTextField screenWidth = new JTextField("", 8);
+		private final JTextField screenHeight = new JTextField("", 8);
 
 		/** False for a multi-volume panel: its directory is a subfolder of the shared root. */
 		private final boolean ownMoviePath;
@@ -106,8 +107,12 @@ public class SetupPanel extends JFrame {
 					+ "One number (isotropic) or three (x y z), optional unit:<br>"
 					+ "<tt>535 nm</tt> &nbsp; <tt>0.535</tt> &nbsp; <tt>0.2 0.2 0.5 micrometer</tt></html>");
 			row = addRow(this, c, row, "Voxel size (blank = from metadata):", voxelSize);
-			row = addRow(this, c, row, "Screen width:", screenWidth);
-			row = addRow(this, c, row, "Screen height:", screenHeight);
+			final String sizeTip = "Blank uses the dataset's X:Y aspect ratio, at "
+					+ DatasetDefaults.TARGET_LONGEST_SIDE + " px on the longest side.";
+			screenWidth.setToolTipText(sizeTip);
+			screenHeight.setToolTipText(sizeTip);
+			row = addRow(this, c, row, "Screen width (blank = from data):", screenWidth);
+			row = addRow(this, c, row, "Screen height (blank = from data):", screenHeight);
 		}
 
 		/**
@@ -137,8 +142,14 @@ public class SetupPanel extends JFrame {
 				cfg.moviePath = moviePath.getText().trim();
 			cfg.expansionFactor = Double.parseDouble(expansionFactor.getText().trim());
 			cfg.voxelSize = voxelSize.getText().trim();
-			cfg.screenWidth = Integer.parseInt(screenWidth.getText().trim());
-			cfg.screenHeight = Integer.parseInt(screenHeight.getText().trim());
+			cfg.screenWidth = autoOrInt(screenWidth);
+			cfg.screenHeight = autoOrInt(screenHeight);
+		}
+
+		/** A blank size field means "work it out from the data"; {@link DatasetDefaults} fills it in. */
+		private static int autoOrInt(final JTextField f) {
+			final String t = f.getText().trim();
+			return t.isEmpty() ? 0 : Integer.parseInt(t);
 		}
 
 		/** Null if the paths are filled in, otherwise what is missing. */
@@ -228,7 +239,7 @@ public class SetupPanel extends JFrame {
 	}
 
 	private final DatasetForm dataset = new DatasetForm();
-	private final JTextField fps = new JTextField("30", 8);
+	private final JTextField fps = new JTextField("60", 8);
 
 	private final JButton startButton = new JButton("Start → Intensity");
 	private final JButton multiButton = new JButton("New multi-volume…");
@@ -310,6 +321,7 @@ public class SetupPanel extends JFrame {
 		new SwingWorker<BdvStackSource<?>, Void>() {
 			@Override
 			protected BdvStackSource<?> doInBackground() throws Exception {
+				DatasetDefaults.apply(java.util.Collections.singletonList(cfg), false, false);
 				return MovieViewer.show(cfg, true);
 			}
 

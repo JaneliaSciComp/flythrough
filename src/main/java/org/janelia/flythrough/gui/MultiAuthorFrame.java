@@ -42,6 +42,7 @@ import java.util.List;
 
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
+import javax.swing.JCheckBox;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JFrame;
@@ -56,6 +57,7 @@ import javax.swing.SwingWorker;
 
 import org.janelia.flythrough.Flythrough;
 import org.janelia.flythrough.MovieConfig;
+import org.janelia.flythrough.core.DatasetDefaults;
 import org.janelia.flythrough.core.MovieViewer;
 import org.janelia.flythrough.core.MultiMovie;
 
@@ -91,7 +93,9 @@ public class MultiAuthorFrame extends JFrame {
 	private final List<SetupPanel.DatasetForm> forms = new ArrayList<>();
 
 	private final JTextField moviePath = new JTextField(40);
-	private final JTextField fps = new JTextField("30", 8);
+	private final JTextField fps = new JTextField("60", 8);
+	private final JCheckBox fixWidth = new JCheckBox("width");
+	private final JCheckBox fixHeight = new JCheckBox("height");
 	private final JTextField rows = new JTextField("", 3);
 	private final JTextField cols = new JTextField("", 3);
 	private final JLabel gridLabel = new JLabel();
@@ -146,7 +150,21 @@ public class MultiAuthorFrame extends JFrame {
 		row = SetupPanel.addRow(canvas, c, row, "Movie output directory:", SetupPanel.browseField(moviePath, false));
 		row = SetupPanel.addRow(canvas, c, row, "FPS (for playback):", fps);
 		row = SetupPanel.addRow(canvas, c, row, "Grid (rows × columns):", grid);
+
+		final JPanel fixed = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+		fixed.add(fixWidth);
+		fixed.add(fixHeight);
+		fixed.setToolTipText("<html>Applies to panels whose screen size is left blank.<br>"
+				+ "<b>Neither</b>: each panel sized from its own X:Y aspect.<br>"
+				+ "<b>height</b>: one shared height, widths follow each aspect.<br>"
+				+ "<b>width</b>: one shared width, heights follow.<br>"
+				+ "<b>Both</b>: one shared canvas, averaged.</html>");
+		row = SetupPanel.addRow(canvas, c, row, "Auto size — match:", fixed);
 		canvas.setBorder(BorderFactory.createTitledBorder("Shared by every panel (sizes are per panel)"));
+
+		// selecting a tab raises that panel's viewer, so the tabs double as a way to
+		// pick one out of a stack of otherwise identical viewer windows
+		tabs.addChangeListener(e -> raisePanel(tabs.getSelectedIndex(), false));
 
 		addPanel.addActionListener(e -> addPanelTab());
 		removePanel.addActionListener(e -> removePanelTab());
@@ -307,11 +325,15 @@ public class MultiAuthorFrame extends JFrame {
 
 		setPanelsEditable(false);
 		startButton.setText("Loading data…");
-		status.setText("Opening viewer 1 of " + cfgs.size() + "…");
+		status.setText("Reading dataset defaults…");
 
 		new SwingWorker<List<BdvStackSource<?>>, Integer>() {
 			@Override
 			protected List<BdvStackSource<?>> doInBackground() throws Exception {
+				// canvas size and clip range come from the data; for several panels the
+				// auto canvas is shared, so the grid comes out regular
+				DatasetDefaults.apply(cfgs, fixWidth.isSelected(), fixHeight.isSelected());
+
 				// one dataset at a time, so a slow panel does not look like a hang
 				final List<BdvStackSource<?>> vs = new ArrayList<>();
 				for (final MovieConfig cfg : cfgs) {
@@ -353,6 +375,8 @@ public class MultiAuthorFrame extends JFrame {
 		fps.setEnabled(editable);
 		rows.setEnabled(editable);
 		cols.setEnabled(editable);
+		fixWidth.setEnabled(editable);
+		fixHeight.setEnabled(editable);
 	}
 
 	// ---- stage 2: intensity, all panels at once ----
@@ -365,7 +389,8 @@ public class MultiAuthorFrame extends JFrame {
 		// that still matter: every panel stays tunable in this one window
 		intensityForms.clear();
 		for (int i = 0; i < cfgs.size(); ++i) {
-			final IntensityFrame.IntensityForm form = new IntensityFrame.IntensityForm(cfgs.get(i), viewers.get(i));
+			final IntensityFrame.IntensityForm form =
+					new IntensityFrame.IntensityForm(cfgs.get(i), viewers.get(i), panelWindowTitle(i));
 			intensityForms.add(form);
 			tabs.setComponentAt(i, form);
 		}
@@ -406,21 +431,59 @@ public class MultiAuthorFrame extends JFrame {
 		titleViewers();
 	}
 
+	private String panelWindowTitle(final int i) {
+		return "Panel " + (i + 1) + " — " + new File(cfgs.get(i).dataPath).getName();
+	}
+
 	/**
-	 * Name each viewer window after its panel. Several identically titled
-	 * BigDataViewer windows are impossible to tell apart, and a reload replaces
-	 * the window, so this re-runs whenever the viewers are re-read.
+	 * Name each viewer window after its panel. The intensity tabs re-apply this
+	 * themselves after a reload; this covers the initial open and anything that
+	 * replaced a viewer outside them.
 	 */
 	private void titleViewers() {
-		for (int i = 0; i < viewers.size() && i < cfgs.size(); ++i) {
-			final Window w = windowOf(viewers.get(i));
-			if (w instanceof JFrame)
-				((JFrame) w).setTitle("Panel " + (i + 1) + " — " + new File(cfgs.get(i).dataPath).getName());
+		for (int i = 0; i < cfgs.size(); ++i) {
+			final BdvStackSource<?> v = liveViewer(i);
+			if (v != null)
+				MovieViewer.setWindowTitle(v, panelWindowTitle(i));
 		}
 	}
 
 	private static Window windowOf(final BdvStackSource<?> v) {
 		return SwingUtilities.getWindowAncestor(v.getBdvHandle().getViewerPanel());
+	}
+
+	/**
+	 * The viewer panel {@code i} is showing right now, preferring the intensity
+	 * tab's, which is the one a reload replaces. Null before the viewers open.
+	 */
+	private BdvStackSource<?> liveViewer(final int i) {
+		if (i < 0)
+			return null;
+		if (i < intensityForms.size())
+			return intensityForms.get(i).viewer();
+		return i < viewers.size() ? viewers.get(i) : null;
+	}
+
+	/**
+	 * Bring panel {@code i}'s viewer window to the front.
+	 *
+	 * @param focus also give it keyboard focus. False when the user merely selected
+	 *        a tab — stealing focus there would send their next keystroke to the
+	 *        viewer instead of the form they are about to edit.
+	 */
+	private void raisePanel(final int i, final boolean focus) {
+		final BdvStackSource<?> v = liveViewer(i);
+		if (v == null)
+			return;
+		final Window w = windowOf(v);
+		if (w == null)
+			return;
+		w.setVisible(true);
+		w.toFront();
+		if (focus)
+			w.requestFocus();
+		else
+			requestFocus();
 	}
 
 	// ---- stage 3: key points, one panel at a time ----
@@ -462,13 +525,8 @@ public class MultiAuthorFrame extends JFrame {
 		tabs.setSelectedIndex(i);
 
 		// with every panel's viewer on screen at once, raise the one being captured
-		// so T goes where the user expects
-		final Window w = windowOf(viewers.get(i));
-		if (w != null) {
-			w.setVisible(true);
-			w.toFront();
-			w.requestFocus();
-		}
+		// and focus it, so T goes where the user expects
+		raisePanel(i, true);
 
 		new NavigatorFrame(cfgs.get(i), viewers.get(i),
 				"Panel " + (i + 1) + " of " + cfgs.size(),

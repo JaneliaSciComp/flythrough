@@ -85,7 +85,7 @@ public class MovieConfig {
 	public boolean invert = false;
 	public int screenWidth = 1050;
 	public int screenHeight = 750;
-	public int fps = 30;
+	public int fps = 60;
 
 	// --- timeline ---
 	public int holdFirstFrames = 0;

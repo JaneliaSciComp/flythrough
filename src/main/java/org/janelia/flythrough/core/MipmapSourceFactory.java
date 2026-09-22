@@ -93,10 +93,7 @@ public final class MipmapSourceFactory {
 		System.out.println("Opening " + n5Path + " group '" + n5Group + "' (volatileAccess=" + volatileAccess + ")");
 		final N5Reader n5 = new N5Factory().openReader(n5Path);
 
-		// auto-detect how many scale levels exist (capped at 8)
-		int numScales = 0;
-		while (numScales < 8 && n5.datasetExists(n5Group + "/" + scalePrefix + numScales))
-			++numScales;
+		final int numScales = DatasetDefaults.numScales(n5, n5Group, scalePrefix);
 		if (numScales == 0)
 			throw new IOException("No scale datasets found under " + n5Path + " : " + n5Group + "/" + scalePrefix + "0..");
 		System.out.println("Found " + numScales + " scale level(s) under " + n5Group + "/" + scalePrefix + "*");

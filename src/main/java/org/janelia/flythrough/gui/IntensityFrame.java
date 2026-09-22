@@ -69,6 +69,8 @@ public class IntensityFrame extends JFrame {
 
 		private final MovieConfig cfg;
 		private BdvStackSource<?> bdv;
+		/** Re-applied after each reload, which arrives with a fresh, unnamed window. */
+		private final String windowTitle;
 
 		private final JComboBox<Normalization> normalization = new JComboBox<>(Normalization.values());
 		private final JTextField claheSlope = new JTextField(8);
@@ -85,8 +87,15 @@ public class IntensityFrame extends JFrame {
 		private boolean reloading = false;
 
 		public IntensityForm(final MovieConfig cfg, final BdvStackSource<?> bdv) {
+			this(cfg, bdv, null);
+		}
+
+		/** @param windowTitle name for the viewer window, or null to leave it alone */
+		public IntensityForm(final MovieConfig cfg, final BdvStackSource<?> bdv, final String windowTitle) {
 			this.cfg = cfg;
 			this.bdv = bdv;
+			this.windowTitle = windowTitle;
+			MovieViewer.setWindowTitle(bdv, windowTitle);
 			normalization.setSelectedItem(cfg.normalizationEnum());
 			claheSlope.setText(Float.toString(cfg.claheSlope));
 			histogramMin.setText(Integer.toString(cfg.histogramMin));
@@ -182,6 +191,7 @@ public class IntensityFrame extends JFrame {
 						bdv.getBdvHandle().getViewerPanel().state().setViewerTransform(view);
 						old.getBdvHandle().close();
 						MovieViewer.applyCanvasSize(bdv, cfg.screenWidth, cfg.screenHeight);
+						MovieViewer.setWindowTitle(bdv, windowTitle);
 						loadedSig = sig();
 					} catch (final Exception ex) {
 						ex.printStackTrace();

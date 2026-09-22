@@ -89,6 +89,19 @@ public final class MovieViewer {
 	}
 
 	/**
+	 * Name a viewer's window. Several identically titled BigDataViewer windows
+	 * cannot be told apart, and a rebuilt viewer comes with a fresh, unnamed
+	 * window, so this has to be re-applied after every reload.
+	 */
+	public static void setWindowTitle(final BdvStackSource<?> bdv, final String title) {
+		if (title == null)
+			return;
+		final Window frame = SwingUtilities.getWindowAncestor(bdv.getBdvHandle().getViewerPanel());
+		if (frame instanceof javax.swing.JFrame)
+			((javax.swing.JFrame) frame).setTitle(title);
+	}
+
+	/**
 	 * Size a viewer's canvas, and its window with it, so that the viewer panel
 	 * itself ends up exactly {@code width} &times; {@code height} — that is the
 	 * area the movie is rendered from, so growing the window by the difference

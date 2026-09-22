@@ -264,12 +264,17 @@ public final class ZarrScaleMetadata {
 			METRES_PER_UNIT.put(names[i], metres[i]);
 	}
 
-	/** Metres per {@link #unit}, or {@code null} if it is not a known metric unit. */
-	private Double metresPerUnit() {
-		String u = unit.toLowerCase().replace("metre", "meter");
-		if (u.endsWith("s"))
-			u = u.substring(0, u.length() - 1);
-		return METRES_PER_UNIT.get(u);
+	/** Metres per {@code u}, or {@code null} if it is not a known metric unit. */
+	private static Double metresPerUnit(final String u) {
+		String key = u.toLowerCase().replace("metre", "meter");
+		if (key.endsWith("s"))
+			key = key.substring(0, key.length() - 1);
+		return METRES_PER_UNIT.get(key);
+	}
+
+	/** {@link #voxelDimensions(double, String)} with the size taken from the metadata. */
+	public VoxelDimensions voxelDimensions(final double expansionFactor) {
+		return voxelDimensions(expansionFactor, null);
 	}
 
 	/**
@@ -283,17 +288,72 @@ public final class ZarrScaleMetadata {
 	 * or {@code "centimeter"} all give a correctly-scaled, correctly-labelled bar.
 	 * Non-metric units (foot, inch, parsec, or the {@code "px"} fallback) are passed
 	 * through unconverted.</p>
+	 *
+	 * @param override level-0 voxel size to use instead of the metadata's, for datasets
+	 *        whose {@code multiscales} scale or unit is wrong: one number (isotropic) or
+	 *        three ({@code x y z}), with an optional unit — {@code "535 nm"},
+	 *        {@code "0.535"}, {@code "0.2 0.2 0.5 micrometer"}. Blank or {@code null}
+	 *        uses the metadata.
 	 */
-	public VoxelDimensions voxelDimensions(final double expansionFactor) {
-		final double[] s0 = levelSpacingXYZ[0];
-		final Double metres = metresPerUnit();
+	public VoxelDimensions voxelDimensions(final double expansionFactor, final String override) {
+
+		double[] s0 = levelSpacingXYZ[0];
+		String u = unit;
+		final String source;
+		if (override == null || override.trim().isEmpty()) {
+			source = "metadata unit '" + unit + "'";
+		} else {
+			final double[] parsed = parseSize(override);
+			s0 = new double[]{parsed[0], parsed[1], parsed[2]};
+			final String parsedUnit = parseUnitToken(override);
+			if (parsedUnit != null)
+				u = parsedUnit;
+			source = "override '" + override.trim() + "', metadata said "
+					+ levelSpacingXYZ[0][0] + " " + unit;
+		}
+
+		final Double metres = metresPerUnit(u);
 		final double toBar = (metres == null ? 1.0 : metres * 1e6) / expansionFactor;
-		final String barUnit = metres == null ? unit : "\u00b5m";
+		final String barUnit = metres == null ? u : "\u00b5m";
 		System.out.println("Scale bar: " + s0[0] * toBar + " " + barUnit + "/px at level 0"
-				+ " (metadata unit '" + unit + "', expansion factor " + expansionFactor + ")");
+				+ " (" + source + ", expansion factor " + expansionFactor + ")");
 		return new FinalVoxelDimensions(
 				barUnit,
 				new double[]{s0[0] * toBar, s0[1] * toBar, s0[2] * toBar});
+	}
+
+	/** The {x, y, z} numbers of a voxel-size override string. */
+	private static double[] parseSize(final String override) {
+		final List<Double> nums = new ArrayList<>();
+		for (final String tok : override.trim().split("[,\\s]+")) {
+			try {
+				nums.add(Double.parseDouble(tok));
+			} catch (final NumberFormatException e) {
+				// a unit token, handled by parseUnitToken
+			}
+		}
+		for (final double n : nums)
+			if (!(n > 0))
+				throw new IllegalArgumentException("Voxel size must be positive: '" + override + "'");
+		if (nums.size() == 1)
+			return new double[]{nums.get(0), nums.get(0), nums.get(0)};
+		if (nums.size() == 3)
+			return new double[]{nums.get(0), nums.get(1), nums.get(2)};
+		throw new IllegalArgumentException(
+				"Voxel size needs 1 (isotropic) or 3 (x y z) numbers and an optional unit, e.g. \"535 nm\": '"
+						+ override + "'");
+	}
+
+	/** The unit token of a voxel-size override string, or {@code null} if it has none. */
+	private static String parseUnitToken(final String override) {
+		for (final String tok : override.trim().split("[,\\s]+")) {
+			try {
+				Double.parseDouble(tok);
+			} catch (final NumberFormatException e) {
+				return tok;
+			}
+		}
+		return null;
 	}
 
 	/** Self-check: {@code java -cp target/classes org.janelia.flythrough.core.ZarrScaleMetadata} */
@@ -310,16 +370,40 @@ public final class ZarrScaleMetadata {
 		// unknown / non-metric units pass through untouched
 		check("px", 1, 1.0, "px", 1);
 		check("foot", 2, 1.0, "foot", 2);
+
+		// --- voxel size override: metadata says 1 \u00b5m, dataset is really 535 nm ---
+		check("micrometer", 1, 18.0, "\u00b5m", 0.535 / 18, "535 nm");
+		check("micrometer", 1, 18.0, "\u00b5m", 0.535 / 18, "0.535");
+		check("micrometer", 1, 1.0, "\u00b5m", 0.2, "0.2 0.2 0.5 micrometer");
+		check("micrometer", 1, 1.0, "\u00b5m", 1.0, "  ");
+		checkBad("micrometer", "0.2 0.5");
+		checkBad("micrometer", "-1 nm");
+		checkBad("micrometer", "nm");
 		System.out.println("ZarrScaleMetadata self-check OK");
 	}
 
 	private static void check(final String unit, final double spacing, final double expansionFactor,
 			final String expectUnit, final double expectSize) {
+		check(unit, spacing, expansionFactor, expectUnit, expectSize, null);
+	}
+
+	private static void check(final String unit, final double spacing, final double expansionFactor,
+			final String expectUnit, final double expectSize, final String override) {
 		final ZarrScaleMetadata meta = new ZarrScaleMetadata(
 				new double[][]{{spacing, spacing, spacing}}, unit, true);
-		final VoxelDimensions vd = meta.voxelDimensions(expansionFactor);
+		final VoxelDimensions vd = meta.voxelDimensions(expansionFactor, override);
 		if (!expectUnit.equals(vd.unit()) || Math.abs(vd.dimension(0) - expectSize) > 1e-9 * expectSize)
 			throw new AssertionError(unit + " -> " + vd.dimension(0) + " " + vd.unit()
 					+ ", expected " + expectSize + " " + expectUnit);
+	}
+
+	/** A malformed override must be rejected, not silently ignored. */
+	private static void checkBad(final String unit, final String override) {
+		try {
+			new ZarrScaleMetadata(new double[][]{{1, 1, 1}}, unit, true).voxelDimensions(1.0, override);
+		} catch (final IllegalArgumentException expected) {
+			return;
+		}
+		throw new AssertionError("accepted bad voxel size override '" + override + "'");
 	}
 }

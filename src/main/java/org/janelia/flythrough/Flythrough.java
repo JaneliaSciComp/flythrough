@@ -28,6 +28,10 @@
 package org.janelia.flythrough;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Callable;
 
 import javax.swing.SwingUtilities;
@@ -35,6 +39,7 @@ import javax.swing.SwingUtilities;
 import org.janelia.flythrough.MovieConfig.Timeline;
 import org.janelia.flythrough.core.MovieRenderer;
 import org.janelia.flythrough.core.MovieViewer;
+import org.janelia.flythrough.core.MultiMovie;
 import org.janelia.flythrough.gui.SetupPanel;
 
 import bdv.util.BdvStackSource;
@@ -48,6 +53,8 @@ import picocli.CommandLine.Option;
  * <ul>
  *   <li>No arguments: launch the authoring GUI (setup &rarr; navigate &rarr; verify).</li>
  *   <li>{@code --config <file>}: headless render of a saved config to a PNG sequence.</li>
+ *   <li>{@code --multi <file>...}: headless render of several configs, tiled into
+ *       a grid as one PNG sequence.</li>
  * </ul>
  */
 @Command(name = "flythrough", mixinStandardHelpOptions = true,
@@ -57,13 +64,31 @@ public class Flythrough implements Callable<Void> {
 	@Option(names = "--config", description = "Render this movie config JSON headlessly (no GUI).")
 	private File config;
 
+	@Option(names = "--multi", arity = "1..*", paramLabel = "<config>",
+			description = "Render these movie configs and tile them side by side into one PNG sequence (no GUI).")
+	private List<File> multi;
+
+	@Option(names = "--out", paramLabel = "<dir>",
+			description = "Output directory for --multi (default: a \"multi\" folder beside the first config's movie directory).")
+	private File out;
+
+	@Option(names = "--rows", paramLabel = "<n>",
+			description = "Grid rows for --multi. Required with --multi.")
+	private int rows = 0;
+
+	@Option(names = "--columns", paramLabel = "<n>",
+			description = "Grid columns for --multi; panels fill it in reading order. Required with --multi.")
+	private int columns = 0;
+
 	public static void main(final String... args) {
 		new CommandLine(new Flythrough()).execute(args);
 	}
 
 	@Override
 	public Void call() throws Exception {
-		if (config != null)
+		if (multi != null && !multi.isEmpty())
+			renderMultiHeadless(multi, out, rows, columns);
+		else if (config != null)
 			renderHeadless(config);
 		else
 			SwingUtilities.invokeLater(() -> new SetupPanel().setVisible(true));
@@ -81,27 +106,88 @@ public class Flythrough implements Callable<Void> {
 	}
 
 	/**
+	 * Load several configs, render each one, and tile the results into one PNG
+	 * sequence, then exit.
+	 */
+	public static void renderMultiHeadless(final List<File> configFiles, File outDir,
+			final int rows, final int columns) throws Exception {
+
+		// fail on the layout before spending hours rendering panels for it
+		if (rows < 1 || columns < 1)
+			throw new IllegalArgumentException("--multi needs --rows and --columns");
+
+		final List<MovieConfig> cfgs = new ArrayList<>();
+		for (final File f : configFiles)
+			cfgs.add(MovieConfig.load(f));
+		MultiMovie.checkGrid(rows, columns, cfgs.size());
+
+		final String clash = duplicateMoviePath(cfgs);
+		if (clash != null)
+			throw new IllegalArgumentException("two configs share the movie directory " + clash
+					+ " and would overwrite each other's frames");
+
+		if (outDir == null) {
+			final File first = new File(cfgs.get(0).moviePath).getAbsoluteFile();
+			outDir = new File(first.getParentFile() == null ? first : first.getParentFile(), "multi");
+		}
+
+		for (final MovieConfig cfg : cfgs) {
+			System.out.println("Panel: " + cfg.dataPath);
+			render(cfg);
+		}
+		MultiMovie.compose(imageDirs(cfgs), new File(outDir, "images"), columns);
+		System.out.println("Done.");
+		System.exit(0);
+	}
+
+	/** The {@code images/} folder each config renders its frames into. */
+	public static List<File> imageDirs(final List<MovieConfig> cfgs) {
+		final List<File> dirs = new ArrayList<>();
+		for (final MovieConfig c : cfgs)
+			dirs.add(new File(c.moviePath, "images"));
+		return dirs;
+	}
+
+	/**
+	 * The first movie directory used by more than one config, or null. Two panels
+	 * rendering into the same folder would silently overwrite each other's frames.
+	 */
+	public static String duplicateMoviePath(final List<MovieConfig> cfgs) {
+		final Set<String> seen = new HashSet<>();
+		for (final MovieConfig c : cfgs) {
+			final String p = new File(c.moviePath).getAbsolutePath();
+			if (!seen.add(p))
+				return p;
+		}
+		return null;
+	}
+
+	/**
 	 * Render a config to a PNG sequence using a fresh non-volatile viewer (so
 	 * frames are fully resolved). Does not exit the JVM, so the GUI can call it.
 	 */
 	public static void render(final MovieConfig cfg) throws Exception {
 
 		final BdvStackSource<?> bdv = MovieViewer.show(cfg, false);
+		try {
+			// give the viewer a moment to initialise before offscreen rendering
+			Thread.sleep(3000);
 
-		// give the viewer a moment to initialise before offscreen rendering
-		Thread.sleep(3000);
+			final Timeline tl = cfg.buildTimeline();
+			System.out.println("Rendering " + tl.totalFrames() + " frames to " + cfg.moviePath);
 
-		final Timeline tl = cfg.buildTimeline();
-		System.out.println("Rendering " + tl.totalFrames() + " frames to " + cfg.moviePath);
-
-		MovieRenderer.recordMovie(
-				bdv.getBdvHandle().getViewerPanel(),
-				cfg.screenWidth,
-				cfg.screenHeight,
-				tl.transforms,
-				tl.frames,
-				tl.accel,
-				tl.firstTransformIndex,
-				cfg.moviePath);
+			MovieRenderer.recordMovie(
+					bdv.getBdvHandle().getViewerPanel(),
+					cfg.screenWidth,
+					cfg.screenHeight,
+					tl.transforms,
+					tl.frames,
+					tl.accel,
+					tl.firstTransformIndex,
+					cfg.moviePath);
+		} finally {
+			// multi-volume renders call this once per panel: don't leak a viewer each time
+			SwingUtilities.invokeLater(() -> bdv.getBdvHandle().close());
+		}
 	}
 }

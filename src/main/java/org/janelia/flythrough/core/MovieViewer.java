@@ -41,6 +41,7 @@ import bdv.util.BdvStackSource;
 import bdv.util.RandomAccessibleIntervalMipmapSource;
 import bdv.viewer.Interpolation;
 import bdv.viewer.Source;
+import bdv.viewer.ViewerPanel;
 import net.imglib2.type.numeric.ARGBType;
 import net.imglib2.type.numeric.integer.UnsignedByteType;
 
@@ -65,6 +66,7 @@ public final class MovieViewer {
 				cfg.expansionFactor,
 				cfg.claheSlope,
 				cfg.scalePrefix,
+				cfg.voxelSize,
 				interactive);
 
 		final int threads = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
@@ -81,11 +83,31 @@ public final class MovieViewer {
 		bdv.getBdvHandle().getViewerPanel().setInterpolation(Interpolation.NLINEAR);
 		bdv.setDisplayRange(0, 255);
 
-		final Window frame = SwingUtilities.getWindowAncestor(bdv.getBdvHandle().getViewerPanel());
-		if (frame != null)
-			frame.setSize(cfg.screenWidth, cfg.screenHeight);
-		bdv.getBdvHandle().getViewerPanel().setCanvasSize(cfg.screenWidth, cfg.screenHeight);
+		applyCanvasSize(bdv, cfg.screenWidth, cfg.screenHeight);
 
 		return bdv;
+	}
+
+	/**
+	 * Size a viewer's canvas, and its window with it, so that the viewer panel
+	 * itself ends up exactly {@code width} &times; {@code height} — that is the
+	 * area the movie is rendered from, so growing the window by the difference
+	 * rather than setting it outright keeps window decorations out of the count.
+	 *
+	 * <p>Before the window is laid out the panel has no size yet; then there is
+	 * nothing to correct for and the window is simply set to the given size.</p>
+	 */
+	public static void applyCanvasSize(final BdvStackSource<?> bdv, final int width, final int height) {
+
+		final ViewerPanel vp = bdv.getBdvHandle().getViewerPanel();
+		vp.setCanvasSize(width, height);
+
+		final Window frame = SwingUtilities.getWindowAncestor(vp);
+		if (frame == null)
+			return;
+		if (vp.getWidth() > 0 && vp.getHeight() > 0)
+			frame.setSize(frame.getWidth() - vp.getWidth() + width, frame.getHeight() - vp.getHeight() + height);
+		else
+			frame.setSize(width, height);
 	}
 }

@@ -67,6 +67,15 @@ public class MovieConfig {
 	public String scalePrefix = "";     // "" for OME-Zarr (0,1,2…), "s" for N5 (s0,s1…)
 	public String moviePath = "";
 
+	/**
+	 * Level-0 voxel size to use instead of the dataset's {@code multiscales} metadata,
+	 * for datasets whose scale or unit is wrong. One number (isotropic) or three
+	 * ({@code x y z}), with an optional unit: {@code "535 nm"}, {@code "0.535"},
+	 * {@code "0.2 0.2 0.5 micrometer"}. Blank uses the metadata. Affects only the
+	 * scale bar — mipmap ratios and key points are in voxel coordinates.
+	 */
+	public String voxelSize = "";
+
 	// --- display ---
 	public double expansionFactor = 1.0;
 	public String normalization = Normalization.CLAHE.name();

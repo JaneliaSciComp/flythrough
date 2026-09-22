@@ -35,6 +35,8 @@ import java.awt.datatransfer.DataFlavor;
 import java.io.File;
 import java.util.List;
 
+import javax.swing.BorderFactory;
+import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JFileChooser;
@@ -60,16 +62,177 @@ public class SetupPanel extends JFrame {
 
 	private static final long serialVersionUID = 1L;
 
-	private final JTextField dataPath = new JTextField(36);
-	private final JTextField dataGroup = new JTextField("", 36);
-	private final JComboBox<String> scalePrefix = new JComboBox<>(new String[]{"", "s"});
-	private final JTextField moviePath = new JTextField(36);
-	private final JTextField expansionFactor = new JTextField("1.0", 8);
-	private final JTextField screenWidth = new JTextField("1050", 8);
-	private final JTextField screenHeight = new JTextField("750", 8);
+	/**
+	 * Everything that describes one movie except its timing: where the data is,
+	 * where its frames go, how it is scaled, and how big its canvas is. Shared by
+	 * the single-movie setup and by each panel of the multi-volume setup
+	 * ({@link MultiAuthorFrame}), where panels may differ in size — only the
+	 * output directory, the FPS and the grid layout are common to all of them.
+	 */
+	public static class DatasetForm extends JPanel {
+
+		private static final long serialVersionUID = 1L;
+
+		private final JTextField dataPath = new JTextField(36);
+		private final JTextField dataGroup = new JTextField("", 36);
+		private final JComboBox<String> scalePrefix = new JComboBox<>(new String[]{"", "s"});
+		private final JTextField moviePath = new JTextField(36);
+		private final JTextField expansionFactor = new JTextField("1.0", 8);
+		private final JTextField voxelSize = new JTextField("", 12);
+		private final JTextField screenWidth = new JTextField("1050", 8);
+		private final JTextField screenHeight = new JTextField("750", 8);
+
+		/** False for a multi-volume panel: its directory is a subfolder of the shared root. */
+		private final boolean ownMoviePath;
+
+		public DatasetForm() {
+			this(true);
+		}
+
+		public DatasetForm(final boolean ownMoviePath) {
+			this.ownMoviePath = ownMoviePath;
+			setLayout(new GridBagLayout());
+			final GridBagConstraints c = new GridBagConstraints();
+			c.insets = new Insets(3, 5, 3, 5);
+			c.anchor = GridBagConstraints.WEST;
+			int row = 0;
+			row = addRow(this, c, row, "Data path (N5 / OME-Zarr):", browseField(dataPath, true));
+			row = addRow(this, c, row, "Data group (blank for root):", dataGroup);
+			row = addRow(this, c, row, "Scale prefix (\"\"=OME-Zarr, \"s\"=N5):", scalePrefix);
+			if (ownMoviePath)
+				row = addRow(this, c, row, "Movie output directory:", browseField(moviePath, false));
+			row = addRow(this, c, row, "Expansion factor:", expansionFactor);
+			voxelSize.setToolTipText("<html>Overrides the dataset's <i>multiscales</i> voxel size for the scale bar.<br>"
+					+ "One number (isotropic) or three (x y z), optional unit:<br>"
+					+ "<tt>535 nm</tt> &nbsp; <tt>0.535</tt> &nbsp; <tt>0.2 0.2 0.5 micrometer</tt></html>");
+			row = addRow(this, c, row, "Voxel size (blank = from metadata):", voxelSize);
+			row = addRow(this, c, row, "Screen width:", screenWidth);
+			row = addRow(this, c, row, "Screen height:", screenHeight);
+		}
+
+		/**
+		 * Swing does not propagate enablement to children, but locking this form
+		 * once its viewers are open has to actually lock the fields.
+		 */
+		@Override
+		public void setEnabled(final boolean enabled) {
+			super.setEnabled(enabled);
+			for (final java.awt.Component child : getComponents())
+				setEnabledDeep(child, enabled);
+		}
+
+		private static void setEnabledDeep(final java.awt.Component c, final boolean enabled) {
+			c.setEnabled(enabled);
+			if (c instanceof java.awt.Container)
+				for (final java.awt.Component child : ((java.awt.Container) c).getComponents())
+					setEnabledDeep(child, enabled);
+		}
+
+		/** Push the fields into {@code cfg}; throws if a numeric field does not parse. */
+		public void readInto(final MovieConfig cfg) {
+			cfg.dataPath = dataPath.getText().trim();
+			cfg.dataGroup = dataGroup.getText().trim();
+			cfg.scalePrefix = (String) scalePrefix.getSelectedItem();
+			if (ownMoviePath)
+				cfg.moviePath = moviePath.getText().trim();
+			cfg.expansionFactor = Double.parseDouble(expansionFactor.getText().trim());
+			cfg.voxelSize = voxelSize.getText().trim();
+			cfg.screenWidth = Integer.parseInt(screenWidth.getText().trim());
+			cfg.screenHeight = Integer.parseInt(screenHeight.getText().trim());
+		}
+
+		/** Null if the paths are filled in, otherwise what is missing. */
+		public String missingPaths() {
+			if (dataPath.getText().trim().isEmpty())
+				return "data path";
+			if (ownMoviePath && moviePath.getText().trim().isEmpty())
+				return "movie output directory";
+			return null;
+		}
+
+		public String dataPathText() {
+			return dataPath.getText().trim();
+		}
+
+		/** Accept a file/folder dropped from the desktop; directory-only fields take the parent of a dropped file. */
+		private static void installDrop(final JTextField field, final boolean filesAndDirs) {
+			field.setTransferHandler(new TransferHandler() {
+				private static final long serialVersionUID = 1L;
+
+				@Override
+				public boolean canImport(final TransferSupport s) {
+					return s.isDataFlavorSupported(DataFlavor.javaFileListFlavor)
+							|| s.isDataFlavorSupported(DataFlavor.stringFlavor);
+				}
+
+				@Override
+				public boolean importData(final TransferSupport s) {
+					try {
+						if (s.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+							final List<?> files = (List<?>) s.getTransferable().getTransferData(DataFlavor.javaFileListFlavor);
+							if (files.isEmpty())
+								return false;
+							File f = (File) files.get(0);
+							if (!filesAndDirs && !f.isDirectory() && f.getParentFile() != null)
+								f = f.getParentFile();
+							field.setText(f.getAbsolutePath());
+						} else {
+							field.setText(((String) s.getTransferable().getTransferData(DataFlavor.stringFlavor)).trim());
+						}
+						return true;
+					} catch (final Exception ex) {
+						ex.printStackTrace();
+						return false;
+					}
+				}
+			});
+		}
+	}
+
+	/** Run {@code r} whenever the field's text changes. */
+	static void onEdit(final JTextField field, final Runnable r) {
+		field.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+			@Override
+			public void insertUpdate(final javax.swing.event.DocumentEvent e) {
+				r.run();
+			}
+
+			@Override
+			public void removeUpdate(final javax.swing.event.DocumentEvent e) {
+				r.run();
+			}
+
+			@Override
+			public void changedUpdate(final javax.swing.event.DocumentEvent e) {
+				r.run();
+			}
+		});
+	}
+
+	/** A path field with a browse button and desktop drag-and-drop. */
+	static JPanel browseField(final JTextField field, final boolean filesAndDirs) {
+		DatasetForm.installDrop(field, filesAndDirs);
+		final JPanel p = new JPanel(new BorderLayout(4, 0));
+		p.add(field, BorderLayout.CENTER);
+		final JButton browse = new JButton("…");
+		browse.addActionListener(e -> {
+			final JFileChooser chooser = new JFileChooser();
+			chooser.setFileSelectionMode(filesAndDirs ? JFileChooser.FILES_AND_DIRECTORIES : JFileChooser.DIRECTORIES_ONLY);
+			if (!field.getText().isEmpty())
+				chooser.setSelectedFile(new File(field.getText()));
+			if (chooser.showOpenDialog(p) == JFileChooser.APPROVE_OPTION)
+				field.setText(chooser.getSelectedFile().getAbsolutePath());
+		});
+		p.add(browse, BorderLayout.EAST);
+		return p;
+	}
+
+	private final DatasetForm dataset = new DatasetForm();
 	private final JTextField fps = new JTextField("30", 8);
 
 	private final JButton startButton = new JButton("Start → Intensity");
+	private final JButton multiButton = new JButton("New multi-volume…");
+	private final JButton combineButton = new JButton("Combine configs…");
 
 	public SetupPanel() {
 		super("Movie Maker – Setup");
@@ -80,80 +243,31 @@ public class SetupPanel extends JFrame {
 	}
 
 	private void buildUi() {
-		final JPanel form = new JPanel(new GridBagLayout());
+		final JPanel canvas = new JPanel(new GridBagLayout());
 		final GridBagConstraints c = new GridBagConstraints();
 		c.insets = new Insets(3, 5, 3, 5);
 		c.anchor = GridBagConstraints.WEST;
-		int row = 0;
+		addRow(canvas, c, 0, "FPS (for playback):", fps);
 
-		row = addRow(form, c, row, "Data path (N5 / OME-Zarr):", withBrowse(dataPath, true));
-		row = addRow(form, c, row, "Data group (blank for root):", dataGroup);
-		row = addRow(form, c, row, "Scale prefix (\"\"=OME-Zarr, \"s\"=N5):", scalePrefix);
-		row = addRow(form, c, row, "Movie output directory:", withBrowse(moviePath, false));
-		row = addRow(form, c, row, "Expansion factor:", expansionFactor);
-		row = addRow(form, c, row, "Screen width:", screenWidth);
-		row = addRow(form, c, row, "Screen height:", screenHeight);
-		row = addRow(form, c, row, "FPS (for playback):", fps);
+		final JPanel form = new JPanel();
+		form.setLayout(new BoxLayout(form, BoxLayout.Y_AXIS));
+		form.add(dataset);
+		form.add(canvas);
 
 		startButton.addActionListener(e -> onStart());
+		multiButton.setToolTipText("Author several volumes together, side by side, from scratch");
+		multiButton.addActionListener(e -> new MultiAuthorFrame().setVisible(true));
+		combineButton.setToolTipText("Tile movie configs you have already authored into one side-by-side movie");
+		combineButton.addActionListener(e -> new MultiFrame().setVisible(true));
 
 		final JPanel south = new JPanel();
 		south.add(startButton);
+		south.add(multiButton);
+		south.add(combineButton);
 
 		getContentPane().setLayout(new BorderLayout());
 		getContentPane().add(form, BorderLayout.CENTER);
 		getContentPane().add(south, BorderLayout.SOUTH);
-	}
-
-	/** Accept a file/folder dropped from the desktop; directory-only fields take the parent of a dropped file. */
-	private static void installDrop(final JTextField field, final boolean filesAndDirs) {
-		field.setTransferHandler(new TransferHandler() {
-			private static final long serialVersionUID = 1L;
-
-			@Override
-			public boolean canImport(final TransferSupport s) {
-				return s.isDataFlavorSupported(DataFlavor.javaFileListFlavor)
-						|| s.isDataFlavorSupported(DataFlavor.stringFlavor);
-			}
-
-			@Override
-			public boolean importData(final TransferSupport s) {
-				try {
-					if (s.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
-						final List<?> files = (List<?>) s.getTransferable().getTransferData(DataFlavor.javaFileListFlavor);
-						if (files.isEmpty())
-							return false;
-						File f = (File) files.get(0);
-						if (!filesAndDirs && !f.isDirectory() && f.getParentFile() != null)
-							f = f.getParentFile();
-						field.setText(f.getAbsolutePath());
-					} else {
-						field.setText(((String) s.getTransferable().getTransferData(DataFlavor.stringFlavor)).trim());
-					}
-					return true;
-				} catch (final Exception ex) {
-					ex.printStackTrace();
-					return false;
-				}
-			}
-		});
-	}
-
-	private JPanel withBrowse(final JTextField field, final boolean filesAndDirs) {
-		installDrop(field, filesAndDirs);
-		final JPanel p = new JPanel(new BorderLayout(4, 0));
-		p.add(field, BorderLayout.CENTER);
-		final JButton browse = new JButton("…");
-		browse.addActionListener(e -> {
-			final JFileChooser chooser = new JFileChooser();
-			chooser.setFileSelectionMode(filesAndDirs ? JFileChooser.FILES_AND_DIRECTORIES : JFileChooser.DIRECTORIES_ONLY);
-			if (!field.getText().isEmpty())
-				chooser.setSelectedFile(new File(field.getText()));
-			if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION)
-				field.setText(chooser.getSelectedFile().getAbsolutePath());
-		});
-		p.add(browse, BorderLayout.EAST);
-		return p;
 	}
 
 	static int addRow(final JPanel form, final GridBagConstraints c, final int row, final String label, final java.awt.Component field) {
@@ -171,13 +285,7 @@ public class SetupPanel extends JFrame {
 
 	private MovieConfig readConfig() {
 		final MovieConfig cfg = new MovieConfig();
-		cfg.dataPath = dataPath.getText().trim();
-		cfg.dataGroup = dataGroup.getText().trim();
-		cfg.scalePrefix = (String) scalePrefix.getSelectedItem();
-		cfg.moviePath = moviePath.getText().trim();
-		cfg.expansionFactor = Double.parseDouble(expansionFactor.getText().trim());
-		cfg.screenWidth = Integer.parseInt(screenWidth.getText().trim());
-		cfg.screenHeight = Integer.parseInt(screenHeight.getText().trim());
+		dataset.readInto(cfg);
 		cfg.fps = Integer.parseInt(fps.getText().trim());
 		return cfg;
 	}
@@ -190,8 +298,9 @@ public class SetupPanel extends JFrame {
 			JOptionPane.showMessageDialog(this, "Please check numeric fields: " + ex.getMessage(), "Invalid input", JOptionPane.ERROR_MESSAGE);
 			return;
 		}
-		if (cfg.dataPath.isEmpty() || cfg.moviePath.isEmpty()) {
-			JOptionPane.showMessageDialog(this, "Data path and movie output directory are required.", "Missing input", JOptionPane.ERROR_MESSAGE);
+		final String missing = dataset.missingPaths();
+		if (missing != null) {
+			JOptionPane.showMessageDialog(this, "Please fill in the " + missing + ".", "Missing input", JOptionPane.ERROR_MESSAGE);
 			return;
 		}
 

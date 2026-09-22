@@ -1,0 +1,501 @@
+/*
+ * Copyright © 2026 Howard Hughes Medical Institute
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright notice,
+ *    this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright notice,
+ *    this list of conditions and the following disclaimer in the documentation
+ *    and/or other materials provided with the distribution.
+ * 3. Neither the name of HHMI nor the names of its contributors may be used to
+ *    endorse or promote products derived from this software without specific
+ *    prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+package org.janelia.flythrough.gui;
+
+import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.Dimension;
+import java.awt.FlowLayout;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
+import java.awt.Insets;
+import java.awt.Window;
+import java.awt.image.BufferedImage;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+
+import javax.swing.BorderFactory;
+import javax.swing.BoxLayout;
+import javax.swing.ImageIcon;
+import javax.swing.JButton;
+import javax.swing.JFrame;
+import javax.swing.JLabel;
+import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.JTabbedPane;
+import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
+import javax.swing.SwingWorker;
+
+import org.janelia.flythrough.Flythrough;
+import org.janelia.flythrough.MovieConfig;
+import org.janelia.flythrough.core.MovieViewer;
+import org.janelia.flythrough.core.MultiMovie;
+
+import bdv.util.BdvStackSource;
+
+/**
+ * Multi-volume authoring, from scratch.
+ *
+ * <p>Runs the ordinary single-movie stages, but reordered so that the panels can
+ * be made to match before any of them is committed to:</p>
+ *
+ * <ol>
+ *   <li><b>Panels</b> — one dataset form per volume, each with its own canvas
+ *       size, plus the output directory, FPS and the rows &times; columns grid,
+ *       which are common to all. Each panel renders into its own {@code panel-N}
+ *       subfolder of the shared directory, and the tiled movie into
+ *       {@code combined}.</li>
+ *   <li><b>Intensity</b> — every panel opens at once, each with its own intensity
+ *       window, so normalization / CLAHE / clipping can be tuned against each
+ *       other. <b>Compare side by side</b> tiles the live viewers.</li>
+ *   <li><b>Key points</b> — once the look is settled, walk the panels one at a
+ *       time through navigate and verify, each a plain single-movie stage.</li>
+ *   <li><b>Combine</b> — hands the saved configs to {@link MultiFrame}.</li>
+ * </ol>
+ */
+public class MultiAuthorFrame extends JFrame {
+
+	private static final long serialVersionUID = 1L;
+
+	private static final int PREVIEW_MAX_WIDTH = 1400;
+
+	private final JTabbedPane tabs = new JTabbedPane();
+	private final List<SetupPanel.DatasetForm> forms = new ArrayList<>();
+
+	private final JTextField moviePath = new JTextField(40);
+	private final JTextField fps = new JTextField("30", 8);
+	private final JTextField rows = new JTextField("", 3);
+	private final JTextField cols = new JTextField("", 3);
+	private final JLabel gridLabel = new JLabel();
+
+	private final JButton addPanel = new JButton("Add panel");
+	private final JButton removePanel = new JButton("Remove panel");
+	private final JButton startButton = new JButton("Open all → Intensity");
+	private final JButton compareButton = new JButton("Compare layout");
+	private final JButton keyPointsButton = new JButton("Done → Key points");
+
+	private final JLabel status = new JLabel(" ");
+	private final JLabel preview = new JLabel("fill in the panels, press Open all → Intensity, then Compare layout", JLabel.CENTER);
+
+	private final List<MovieConfig> cfgs = new ArrayList<>();
+	private final List<BdvStackSource<?>> viewers = new ArrayList<>();
+	/** One per panel, in the tabs, each owning that panel's live viewer. */
+	private final List<IntensityFrame.IntensityForm> intensityForms = new ArrayList<>();
+	private final List<File> savedConfigs = new ArrayList<>();
+
+	/** Which panel is capturing key points. */
+	private int currentPanel = 0;
+
+	public MultiAuthorFrame() {
+		super("Movie Maker – Multi-volume setup");
+		setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+		buildUi();
+		addPanelTab();
+		addPanelTab();
+		pack();
+		setLocationRelativeTo(null);
+	}
+
+	private void buildUi() {
+		final JPanel canvas = new JPanel(new GridBagLayout());
+		final GridBagConstraints c = new GridBagConstraints();
+		c.insets = new Insets(3, 5, 3, 5);
+		c.anchor = GridBagConstraints.WEST;
+		final String gridTip = "Panels fill the grid in reading order: left to right, then down. Spare cells at the end stay empty.";
+		rows.setToolTipText(gridTip);
+		cols.setToolTipText(gridTip);
+		SetupPanel.onEdit(rows, this::updateGridLabel);
+		SetupPanel.onEdit(cols, this::updateGridLabel);
+		final JPanel grid = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+		grid.add(rows);
+		grid.add(new JLabel("×"));
+		grid.add(cols);
+		grid.add(gridLabel);
+
+		moviePath.setToolTipText("<html>Each panel renders into its own <tt>panel-N</tt> subfolder,<br>"
+				+ "and the tiled movie into <tt>combined</tt>.</html>");
+		int row = 0;
+		row = SetupPanel.addRow(canvas, c, row, "Movie output directory:", SetupPanel.browseField(moviePath, false));
+		row = SetupPanel.addRow(canvas, c, row, "FPS (for playback):", fps);
+		row = SetupPanel.addRow(canvas, c, row, "Grid (rows × columns):", grid);
+		canvas.setBorder(BorderFactory.createTitledBorder("Shared by every panel (sizes are per panel)"));
+
+		addPanel.addActionListener(e -> addPanelTab());
+		removePanel.addActionListener(e -> removePanelTab());
+		startButton.addActionListener(e -> onStart());
+		compareButton.addActionListener(e -> onCompare());
+		compareButton.setEnabled(false);
+		compareButton.setToolTipText("Available once the viewers are open: tiles what they are showing right now, to judge the intensity match and the layout");
+		keyPointsButton.addActionListener(e -> startKeyPoints());
+		keyPointsButton.setEnabled(false);
+
+		final JPanel tabButtons = new JPanel(new FlowLayout(FlowLayout.LEFT));
+		tabButtons.add(addPanel);
+		tabButtons.add(removePanel);
+
+		final JPanel top = new JPanel(new BorderLayout());
+		top.add(tabs, BorderLayout.CENTER);
+		top.add(tabButtons, BorderLayout.SOUTH);
+
+		preview.setOpaque(true);
+		preview.setBackground(Color.DARK_GRAY);
+		preview.setForeground(Color.LIGHT_GRAY);
+		final JScrollPane previewScroll = new JScrollPane(preview);
+		previewScroll.setPreferredSize(new Dimension(880, 260));
+		previewScroll.setBorder(BorderFactory.createTitledBorder("Comparison"));
+
+		final JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT));
+		actions.add(startButton);
+		actions.add(compareButton);
+		actions.add(keyPointsButton);
+		status.setBorder(BorderFactory.createEmptyBorder(2, 8, 6, 8));
+
+		final JPanel south = new JPanel();
+		south.setLayout(new BoxLayout(south, BoxLayout.Y_AXIS));
+		south.add(actions);
+		south.add(status);
+
+		final JPanel centre = new JPanel(new BorderLayout());
+		centre.add(canvas, BorderLayout.NORTH);
+		centre.add(previewScroll, BorderLayout.CENTER);
+
+		getContentPane().setLayout(new BorderLayout());
+		getContentPane().add(top, BorderLayout.NORTH);
+		getContentPane().add(centre, BorderLayout.CENTER);
+		getContentPane().add(south, BorderLayout.SOUTH);
+	}
+
+	// ---- stage 1: panels ----
+
+	private void addPanelTab() {
+		final SetupPanel.DatasetForm form = new SetupPanel.DatasetForm(false);
+		forms.add(form);
+		tabs.addTab("Panel " + forms.size(), form);
+		tabs.setSelectedIndex(forms.size() - 1);
+		removePanel.setEnabled(forms.size() > 1);
+		updateGridLabel();
+	}
+
+	private void removePanelTab() {
+		final int i = tabs.getSelectedIndex();
+		if (i < 0 || forms.size() <= 1)
+			return;
+		forms.remove(i);
+		tabs.remove(i);
+		for (int k = 0; k < forms.size(); ++k)
+			tabs.setTitleAt(k, "Panel " + (k + 1));
+		removePanel.setEnabled(forms.size() > 1);
+		updateGridLabel();
+	}
+
+	/**
+	 * The validated column count for the current fields, or 0 after telling the
+	 * user what is wrong with them.
+	 */
+	private int columns() {
+		try {
+			return MultiMovie.checkGrid(gridRows(), gridCols(), forms.size());
+		} catch (final NumberFormatException ex) {
+			JOptionPane.showMessageDialog(this, "Set the grid rows and columns first.",
+					"Layout not set", JOptionPane.WARNING_MESSAGE);
+		} catch (final IllegalArgumentException ex) {
+			JOptionPane.showMessageDialog(this, ex.getMessage(), "Layout too small", JOptionPane.ERROR_MESSAGE);
+		}
+		return 0;
+	}
+
+	private int gridRows() {
+		return Integer.parseInt(rows.getText().trim());
+	}
+
+	private int gridCols() {
+		return Integer.parseInt(cols.getText().trim());
+	}
+
+	private void updateGridLabel() {
+		gridLabel.setText(gridSummary(rows.getText(), cols.getText(), forms.size()));
+	}
+
+	/** "= 6 cells for 5 panels", or what is still missing. Shared with {@link MultiFrame}. */
+	static String gridSummary(final String rowsText, final String colsText, final int panels) {
+		final int cells;
+		try {
+			cells = Integer.parseInt(rowsText.trim()) * Integer.parseInt(colsText.trim());
+		} catch (final NumberFormatException ex) {
+			return "  (set rows and columns)";
+		}
+		return cells < panels
+				? "  = " + cells + " cells — too few for " + panels + " panels"
+				: "  = " + cells + " cells for " + panels + " panels";
+	}
+
+	/** Where panel {@code i} renders its frames, under the shared output directory. */
+	private File panelDir(final int i) {
+		return new File(moviePath.getText().trim(), "panel-" + (i + 1));
+	}
+
+	/** Where the tiled movie goes, under the shared output directory. */
+	private File combinedDir() {
+		return new File(moviePath.getText().trim(), "combined");
+	}
+
+	private void onStart() {
+		cfgs.clear();
+		if (columns() == 0)
+			return;
+		if (moviePath.getText().trim().isEmpty()) {
+			JOptionPane.showMessageDialog(this, "Please fill in the movie output directory.", "Missing input", JOptionPane.ERROR_MESSAGE);
+			return;
+		}
+		try {
+			for (int i = 0; i < forms.size(); ++i) {
+				final String missing = forms.get(i).missingPaths();
+				if (missing != null) {
+					JOptionPane.showMessageDialog(this, "Panel " + (i + 1) + " is missing the " + missing + ".",
+							"Missing input", JOptionPane.ERROR_MESSAGE);
+					tabs.setSelectedIndex(i);
+					return;
+				}
+				final MovieConfig cfg = new MovieConfig();
+				forms.get(i).readInto(cfg);
+				cfg.moviePath = panelDir(i).getAbsolutePath();
+				cfg.fps = Integer.parseInt(fps.getText().trim());
+				cfgs.add(cfg);
+			}
+		} catch (final NumberFormatException ex) {
+			JOptionPane.showMessageDialog(this, "Please check numeric fields: " + ex.getMessage(), "Invalid input", JOptionPane.ERROR_MESSAGE);
+			cfgs.clear();
+			return;
+		}
+
+		final String clash = Flythrough.duplicateMoviePath(cfgs);
+		if (clash != null) {
+			JOptionPane.showMessageDialog(this,
+					"Two panels share the movie directory\n" + clash + "\nand would overwrite each other's frames.",
+					"Conflicting output", JOptionPane.ERROR_MESSAGE);
+			cfgs.clear();
+			return;
+		}
+
+		setPanelsEditable(false);
+		startButton.setText("Loading data…");
+		status.setText("Opening viewer 1 of " + cfgs.size() + "…");
+
+		new SwingWorker<List<BdvStackSource<?>>, Integer>() {
+			@Override
+			protected List<BdvStackSource<?>> doInBackground() throws Exception {
+				// one dataset at a time, so a slow panel does not look like a hang
+				final List<BdvStackSource<?>> vs = new ArrayList<>();
+				for (final MovieConfig cfg : cfgs) {
+					publish(vs.size() + 1);
+					vs.add(MovieViewer.show(cfg, true));
+				}
+				return vs;
+			}
+
+			@Override
+			protected void process(final List<Integer> chunks) {
+				status.setText("Opening viewer " + chunks.get(chunks.size() - 1) + " of " + cfgs.size() + "…");
+			}
+
+			@Override
+			protected void done() {
+				startButton.setText("Open all → Intensity");
+				try {
+					viewers.addAll(get());
+					openIntensityTabs();
+				} catch (final Exception ex) {
+					ex.printStackTrace();
+					JOptionPane.showMessageDialog(MultiAuthorFrame.this, "Failed to open data:\n" + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
+					closeViewers();
+					setPanelsEditable(true);
+					status.setText(" ");
+				}
+			}
+		}.execute();
+	}
+
+	private void setPanelsEditable(final boolean editable) {
+		startButton.setEnabled(editable);
+		addPanel.setEnabled(editable);
+		removePanel.setEnabled(editable && forms.size() > 1);
+		for (final SetupPanel.DatasetForm f : forms)
+			f.setEnabled(editable);
+		moviePath.setEnabled(editable);
+		fps.setEnabled(editable);
+		rows.setEnabled(editable);
+		cols.setEnabled(editable);
+	}
+
+	// ---- stage 2: intensity, all panels at once ----
+
+	private void openIntensityTabs() {
+		compareButton.setEnabled(true);
+		keyPointsButton.setEnabled(true);
+
+		// the dataset settings are locked in now, so reuse the tabs for the controls
+		// that still matter: every panel stays tunable in this one window
+		intensityForms.clear();
+		for (int i = 0; i < cfgs.size(); ++i) {
+			final IntensityFrame.IntensityForm form = new IntensityFrame.IntensityForm(cfgs.get(i), viewers.get(i));
+			intensityForms.add(form);
+			tabs.setComponentAt(i, form);
+		}
+		tabs.setSelectedIndex(0);
+		titleViewers();
+		status.setText("Tune each panel's tab, press Reload preview to see it, and Compare layout to check the match.");
+	}
+
+	private void onCompare() {
+		if (viewers.isEmpty())
+			return;
+		final int columns = columns();
+		if (columns == 0)
+			return;
+
+		// apply any typed-but-unapplied sizes, so the comparison shows the layout
+		// the movie would actually have
+		for (final IntensityFrame.IntensityForm f : intensityForms)
+			if (!f.commitSize())
+				return;
+
+		// "Reload preview" swaps a tab's viewer for a fresh one and closes the old,
+		// so re-read them here instead of trusting what we cached when they opened —
+		// otherwise this tiles closed, blank viewers.
+		syncViewers();
+
+		final List<BufferedImage> shots = new ArrayList<>();
+		for (final BdvStackSource<?> v : viewers)
+			shots.add(MultiMovie.snapshot(v.getBdvHandle().getViewerPanel()));
+		preview.setText(null);
+		preview.setIcon(new ImageIcon(MultiMovie.fit(MultiMovie.tile(shots, columns), PREVIEW_MAX_WIDTH)));
+	}
+
+	/** Pick up any viewer an intensity tab has rebuilt since we last looked. */
+	private void syncViewers() {
+		for (int i = 0; i < intensityForms.size() && i < viewers.size(); ++i)
+			viewers.set(i, intensityForms.get(i).viewer());
+		titleViewers();
+	}
+
+	/**
+	 * Name each viewer window after its panel. Several identically titled
+	 * BigDataViewer windows are impossible to tell apart, and a reload replaces
+	 * the window, so this re-runs whenever the viewers are re-read.
+	 */
+	private void titleViewers() {
+		for (int i = 0; i < viewers.size() && i < cfgs.size(); ++i) {
+			final Window w = windowOf(viewers.get(i));
+			if (w instanceof JFrame)
+				((JFrame) w).setTitle("Panel " + (i + 1) + " — " + new File(cfgs.get(i).dataPath).getName());
+		}
+	}
+
+	private static Window windowOf(final BdvStackSource<?> v) {
+		return SwingUtilities.getWindowAncestor(v.getBdvHandle().getViewerPanel());
+	}
+
+	// ---- stage 3: key points, one panel at a time ----
+
+	private void startKeyPoints() {
+		// a tab edited but never previewed would otherwise capture key points against
+		// intensities the rendered movie will not use
+		for (int i = 0; i < intensityForms.size(); ++i) {
+			if (intensityForms.get(i).isReloading())
+				return;
+			if (!intensityForms.get(i).commitSize()) {
+				tabs.setSelectedIndex(i);
+				return;
+			}
+			if (intensityForms.get(i).needsReload()) {
+				tabs.setSelectedIndex(i);
+				JOptionPane.showMessageDialog(this,
+						"Panel " + (i + 1) + " has changed since its last preview – reloading.\n"
+								+ "Press Done again once every panel looks right.",
+						"Not previewed yet", JOptionPane.INFORMATION_MESSAGE);
+				intensityForms.get(i).reload(null);
+				return;
+			}
+		}
+		syncViewers();
+		keyPointsButton.setEnabled(false);
+		currentPanel = 0;
+		savedConfigs.clear();
+		nextPanel();
+	}
+
+	private void nextPanel() {
+		if (currentPanel >= cfgs.size()) {
+			finish();
+			return;
+		}
+		final int i = currentPanel;
+		status.setText("Panel " + (i + 1) + " of " + cfgs.size() + ": capture key points with T, then set the timing.");
+		tabs.setSelectedIndex(i);
+
+		// with every panel's viewer on screen at once, raise the one being captured
+		// so T goes where the user expects
+		final Window w = windowOf(viewers.get(i));
+		if (w != null) {
+			w.setVisible(true);
+			w.toFront();
+			w.requestFocus();
+		}
+
+		new NavigatorFrame(cfgs.get(i), viewers.get(i),
+				"Panel " + (i + 1) + " of " + cfgs.size(),
+				() -> {
+					savedConfigs.add(new File(cfgs.get(i).moviePath, "movie-config.json"));
+					++currentPanel;
+					nextPanel();
+				}).setVisible(true);
+	}
+
+	private void finish() {
+		closeViewers();
+		new MultiFrame(savedConfigs, gridRows(), gridCols(), combinedDir()).setVisible(true);
+		setVisible(false);
+		dispose();
+	}
+
+	private void closeViewers() {
+		final List<BdvStackSource<?>> old = new ArrayList<>(viewers);
+		viewers.clear();
+		SwingUtilities.invokeLater(() -> {
+			for (final BdvStackSource<?> v : old) {
+				final Window w = SwingUtilities.getWindowAncestor(v.getBdvHandle().getViewerPanel());
+				v.getBdvHandle().close();
+				if (w != null)
+					w.dispose();
+			}
+		});
+	}
+}

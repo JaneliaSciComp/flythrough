@@ -114,13 +114,21 @@ public class VerifyFrame extends JFrame {
 
 	private final JButton saveButton = new JButton("Save config");
 	private final JButton renderButton = new JButton("Render movie now");
+	/** Multi-volume only: save and hand back to the coordinator; null = single movie. */
+	private final Runnable onDone;
+	private final JButton doneButton = new JButton("Done → next panel");
 
 	private int dragFrom = -1;
 
 	public VerifyFrame(final MovieConfig cfg, final BdvStackSource<?> bdv) {
-		super("Movie Maker – Verify");
+		this(cfg, bdv, "Movie Maker – Verify", null);
+	}
+
+	public VerifyFrame(final MovieConfig cfg, final BdvStackSource<?> bdv, final String title, final Runnable onDone) {
+		super(title);
 		this.cfg = cfg;
 		this.bdv = bdv;
+		this.onDone = onDone;
 		this.thumbHeight = Math.round(thumbWidth * (float) cfg.screenHeight / cfg.screenWidth);
 		setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
 
@@ -163,6 +171,13 @@ public class VerifyFrame extends JFrame {
 		final JPanel south = new JPanel();
 		south.add(saveButton);
 		south.add(renderButton);
+		if (onDone != null) {
+			// In a multi-volume movie the panels are rendered together at the end, so
+			// this panel's job finishes at "save the timing and move on".
+			renderButton.setToolTipText("Renders this panel on its own; the multi-volume window renders them all together");
+			doneButton.addActionListener(e -> onDoneClicked());
+			south.add(doneButton);
+		}
 
 		// return editor + action buttons stacked at the bottom
 		final JPanel southStack = new JPanel();
@@ -349,6 +364,25 @@ public class VerifyFrame extends JFrame {
 			ex.printStackTrace();
 			JOptionPane.showMessageDialog(this, "Failed to save:\n" + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
 		}
+	}
+
+	/** Multi-volume: persist this panel's config, then hand control back. */
+	private void onDoneClicked() {
+		if (cfg.keyPoints.isEmpty()) {
+			JOptionPane.showMessageDialog(this, "Capture at least one key point for this panel first.", "No key points", JOptionPane.WARNING_MESSAGE);
+			return;
+		}
+		writeBack();
+		try {
+			cfg.save(configFile());
+		} catch (final Exception ex) {
+			ex.printStackTrace();
+			JOptionPane.showMessageDialog(this, "Failed to save config:\n" + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
+			return;
+		}
+		setVisible(false);
+		dispose();
+		onDone.run();
 	}
 
 	private void onRender() {

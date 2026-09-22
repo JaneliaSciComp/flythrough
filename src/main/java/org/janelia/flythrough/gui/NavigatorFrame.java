@@ -61,13 +61,23 @@ public class NavigatorFrame extends JFrame {
 
 	private final MovieConfig cfg;
 	private final BdvStackSource<?> bdv;
+	/** Passed on to the verify stage; null = the default single-movie flow (stop there). */
+	private final Runnable onVerifyDone;
+	/** "Panel 2" in a multi-volume movie, so every stage window says which one it is. */
+	private final String panelLabel;
 	private final DefaultListModel<String> listModel = new DefaultListModel<>();
 	private final JList<String> list = new JList<>(listModel);
 
 	public NavigatorFrame(final MovieConfig cfg, final BdvStackSource<?> bdv) {
-		super("Movie Maker – Navigate (press T to capture)");
+		this(cfg, bdv, "Movie Maker", null);
+	}
+
+	public NavigatorFrame(final MovieConfig cfg, final BdvStackSource<?> bdv, final String panelLabel, final Runnable onVerifyDone) {
+		super(panelLabel + " – Navigate (press T to capture)");
 		this.cfg = cfg;
 		this.bdv = bdv;
+		this.panelLabel = panelLabel;
+		this.onVerifyDone = onVerifyDone;
 		setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
 		buildUi();
 		installCaptureBehaviour();
@@ -135,7 +145,7 @@ public class NavigatorFrame extends JFrame {
 			return;
 		}
 		cfg.syncSegments();
-		new VerifyFrame(cfg, bdv).setVisible(true);
+		new VerifyFrame(cfg, bdv, panelLabel + " – Verify", onVerifyDone).setVisible(true);
 		setVisible(false);
 		dispose();
 	}

@@ -58,134 +58,231 @@ public class IntensityFrame extends JFrame {
 
 	private static final long serialVersionUID = 1L;
 
+	/**
+	 * The intensity controls for one volume, plus the viewer they preview into.
+	 * Multi-volume authoring ({@link MultiAuthorFrame}) puts one of these per tab
+	 * in a single window, so every panel can be tuned against the others.
+	 */
+	public static class IntensityForm extends JPanel {
+
+		private static final long serialVersionUID = 1L;
+
+		private final MovieConfig cfg;
+		private BdvStackSource<?> bdv;
+
+		private final JComboBox<Normalization> normalization = new JComboBox<>(Normalization.values());
+		private final JTextField claheSlope = new JTextField(8);
+		private final JTextField histogramMin = new JTextField(8);
+		private final JTextField histogramMax = new JTextField(8);
+		private final JComboBox<String> invert = new JComboBox<>(new String[]{"no", "yes"});
+		private final JTextField screenWidth = new JTextField(6);
+		private final JTextField screenHeight = new JTextField(6);
+		private final JButton resizeButton = new JButton("Apply size");
+		private final JButton reloadButton = new JButton("Reload preview");
+
+		/** Field values the currently displayed preview was built from. */
+		private String loadedSig;
+		private boolean reloading = false;
+
+		public IntensityForm(final MovieConfig cfg, final BdvStackSource<?> bdv) {
+			this.cfg = cfg;
+			this.bdv = bdv;
+			normalization.setSelectedItem(cfg.normalizationEnum());
+			claheSlope.setText(Float.toString(cfg.claheSlope));
+			histogramMin.setText(Integer.toString(cfg.histogramMin));
+			histogramMax.setText(Integer.toString(cfg.histogramMax));
+			invert.setSelectedItem(cfg.invert ? "yes" : "no");
+			screenWidth.setText(Integer.toString(cfg.screenWidth));
+			screenHeight.setText(Integer.toString(cfg.screenHeight));
+			loadedSig = sig();
+
+			setLayout(new GridBagLayout());
+			final GridBagConstraints c = new GridBagConstraints();
+			c.insets = new Insets(3, 5, 3, 5);
+			c.anchor = GridBagConstraints.WEST;
+			int row = 0;
+			row = SetupPanel.addRow(this, c, row, "Normalization:", normalization);
+			row = SetupPanel.addRow(this, c, row, "CLAHE slope:", claheSlope);
+			row = SetupPanel.addRow(this, c, row, "Histogram clip min (16-bit):", histogramMin);
+			row = SetupPanel.addRow(this, c, row, "Histogram clip max (16-bit):", histogramMax);
+			row = SetupPanel.addRow(this, c, row, "Invert intensities:", invert);
+
+			// the canvas size is what the movie is rendered at, so it is worth being
+			// able to judge it against the live preview (and against the other panels)
+			final JPanel size = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 0));
+			size.add(screenWidth);
+			size.add(new JLabel("×"));
+			size.add(screenHeight);
+			resizeButton.setToolTipText("Resize the viewer to this canvas size — no reload needed");
+			resizeButton.addActionListener(e -> commitSize());
+			size.add(resizeButton);
+			row = SetupPanel.addRow(this, c, row, "Screen size:", size);
+
+			reloadButton.addActionListener(e -> reload(null));
+			final JPanel buttons = new JPanel();
+			buttons.add(reloadButton);
+			row = SetupPanel.addRow(this, c, row, "", buttons);
+		}
+
+		/**
+		 * The viewer currently on screen. {@link #reload} replaces it, so anything
+		 * holding on to it must re-read this rather than cache what it first saw.
+		 */
+		public BdvStackSource<?> viewer() {
+			return bdv;
+		}
+
+		/** True if the fields have been edited since the displayed preview was built. */
+		public boolean needsReload() {
+			return !sig().equals(loadedSig);
+		}
+
+		public boolean isReloading() {
+			return reloading;
+		}
+
+		/**
+		 * Rebuild the viewer with the current values, keeping the current view, then
+		 * run {@code whenDone} (which may be null). A no-op while a reload is in
+		 * flight, so a double click cannot leave two viewers on screen.
+		 */
+		public void reload(final Runnable whenDone) {
+			if (reloading)
+				return;
+			try {
+				apply();
+			} catch (final NumberFormatException ex) {
+				JOptionPane.showMessageDialog(this, "Please check numeric fields: " + ex.getMessage(),
+						"Invalid input", JOptionPane.ERROR_MESSAGE);
+				return;
+			}
+
+			// keep the current view across the reload
+			final AffineTransform3D view = new AffineTransform3D();
+			bdv.getBdvHandle().getViewerPanel().state().getViewerTransform(view);
+			final BdvStackSource<?> old = bdv;
+
+			reloading = true;
+			reloadButton.setEnabled(false);
+			reloadButton.setText("Reloading…");
+
+			new SwingWorker<BdvStackSource<?>, Void>() {
+				@Override
+				protected BdvStackSource<?> doInBackground() throws Exception {
+					return MovieViewer.show(cfg, true);
+				}
+
+				@Override
+				protected void done() {
+					reloading = false;
+					reloadButton.setEnabled(true);
+					reloadButton.setText("Reload preview");
+					try {
+						bdv = get();
+						bdv.getBdvHandle().getViewerPanel().state().setViewerTransform(view);
+						old.getBdvHandle().close();
+						MovieViewer.applyCanvasSize(bdv, cfg.screenWidth, cfg.screenHeight);
+						loadedSig = sig();
+					} catch (final Exception ex) {
+						ex.printStackTrace();
+						JOptionPane.showMessageDialog(IntensityForm.this, "Reload failed:\n" + ex.getMessage(),
+								"Error", JOptionPane.ERROR_MESSAGE);
+						bdv = old;
+					}
+					if (whenDone != null)
+						whenDone.run();
+				}
+			}.execute();
+		}
+
+		/**
+		 * Push the size fields into the config and resize the viewer to match.
+		 * Reports a bad value and returns false rather than throwing, so callers can
+		 * simply refuse to move on.
+		 */
+		public boolean commitSize() {
+			try {
+				applySize();
+				return true;
+			} catch (final NumberFormatException ex) {
+				JOptionPane.showMessageDialog(this, "Please check the screen size: " + ex.getMessage(),
+						"Invalid input", JOptionPane.ERROR_MESSAGE);
+				return false;
+			}
+		}
+
+		private void applySize() {
+			final int w = Integer.parseInt(screenWidth.getText().trim());
+			final int h = Integer.parseInt(screenHeight.getText().trim());
+			if (w < 1 || h < 1)
+				throw new NumberFormatException("width and height must be positive");
+			cfg.screenWidth = w;
+			cfg.screenHeight = h;
+			MovieViewer.applyCanvasSize(bdv, w, h);
+		}
+
+		/**
+		 * The field values, as a single string, to detect edits since the last
+		 * preview. The screen size is deliberately absent: it is applied live and
+		 * needs no rebuild of the source.
+		 */
+		private String sig() {
+			return normalization.getSelectedItem() + "|" + claheSlope.getText().trim() + "|"
+					+ histogramMin.getText().trim() + "|" + histogramMax.getText().trim() + "|" + invert.getSelectedItem();
+		}
+
+		/** Push the fields into the config. */
+		private void apply() {
+			applySize();
+			cfg.normalization = ((Normalization) normalization.getSelectedItem()).name();
+			cfg.claheSlope = Float.parseFloat(claheSlope.getText().trim());
+			cfg.histogramMin = Integer.parseInt(histogramMin.getText().trim());
+			cfg.histogramMax = Integer.parseInt(histogramMax.getText().trim());
+			cfg.invert = "yes".equals(invert.getSelectedItem());
+			if (cfg.histogramMin >= cfg.histogramMax)
+				throw new NumberFormatException("clip min must be < clip max");
+		}
+	}
+
 	private final MovieConfig cfg;
-	private BdvStackSource<?> bdv;
-
-	private final JComboBox<Normalization> normalization = new JComboBox<>(Normalization.values());
-	private final JTextField claheSlope = new JTextField(8);
-	private final JTextField histogramMin = new JTextField(8);
-	private final JTextField histogramMax = new JTextField(8);
-	private final JComboBox<String> invert = new JComboBox<>(new String[]{"no", "yes"});
-
-	private final JButton reloadButton = new JButton("Reload preview");
+	private final IntensityForm form;
 	private final JButton okButton = new JButton("OK → Navigate");
-
-	/** Field values the currently displayed preview was built from. */
-	private String loadedSig;
 
 	public IntensityFrame(final MovieConfig cfg, final BdvStackSource<?> bdv) {
 		super("Movie Maker – Intensity / CLAHE");
 		this.cfg = cfg;
-		this.bdv = bdv;
+		this.form = new IntensityForm(cfg, bdv);
 		setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
-		normalization.setSelectedItem(cfg.normalizationEnum());
-		claheSlope.setText(Float.toString(cfg.claheSlope));
-		histogramMin.setText(Integer.toString(cfg.histogramMin));
-		histogramMax.setText(Integer.toString(cfg.histogramMax));
-		invert.setSelectedItem(cfg.invert ? "yes" : "no");
-		loadedSig = sig();
-		buildUi();
-		pack();
-		setLocationRelativeTo(null);
-	}
 
-	private void buildUi() {
 		final JLabel help = new JLabel("<html>Adjust the values, press <b>Reload preview</b> to see them,<br>"
 				+ "then <b>OK</b> to move on to key point capture.</html>");
 		help.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
 
-		final JPanel form = new JPanel(new GridBagLayout());
-		final GridBagConstraints c = new GridBagConstraints();
-		c.insets = new Insets(3, 5, 3, 5);
-		c.anchor = GridBagConstraints.WEST;
-		int row = 0;
-		row = SetupPanel.addRow(form, c, row, "Normalization:", normalization);
-		row = SetupPanel.addRow(form, c, row, "CLAHE slope:", claheSlope);
-		row = SetupPanel.addRow(form, c, row, "Histogram clip min (16-bit):", histogramMin);
-		row = SetupPanel.addRow(form, c, row, "Histogram clip max (16-bit):", histogramMax);
-		row = SetupPanel.addRow(form, c, row, "Invert intensities:", invert);
-
-		reloadButton.addActionListener(e -> onReload());
 		okButton.addActionListener(e -> onOk());
-
 		final JPanel south = new JPanel();
-		south.add(reloadButton);
 		south.add(okButton);
 
 		getContentPane().setLayout(new BorderLayout());
 		getContentPane().add(help, BorderLayout.NORTH);
 		getContentPane().add(form, BorderLayout.CENTER);
 		getContentPane().add(south, BorderLayout.SOUTH);
-	}
-
-	/** The field values, as a single string, to detect edits since the last preview. */
-	private String sig() {
-		return normalization.getSelectedItem() + "|" + claheSlope.getText().trim() + "|"
-				+ histogramMin.getText().trim() + "|" + histogramMax.getText().trim() + "|" + invert.getSelectedItem();
-	}
-
-	/** Push the fields into the config. */
-	private void apply() {
-		cfg.normalization = ((Normalization) normalization.getSelectedItem()).name();
-		cfg.claheSlope = Float.parseFloat(claheSlope.getText().trim());
-		cfg.histogramMin = Integer.parseInt(histogramMin.getText().trim());
-		cfg.histogramMax = Integer.parseInt(histogramMax.getText().trim());
-		cfg.invert = "yes".equals(invert.getSelectedItem());
-		if (cfg.histogramMin >= cfg.histogramMax)
-			throw new NumberFormatException("clip min must be < clip max");
-	}
-
-	private void onReload() {
-		try {
-			apply();
-		} catch (final NumberFormatException ex) {
-			JOptionPane.showMessageDialog(this, "Please check numeric fields: " + ex.getMessage(), "Invalid input", JOptionPane.ERROR_MESSAGE);
-			return;
-		}
-
-		// keep the current view across the reload
-		final AffineTransform3D view = new AffineTransform3D();
-		bdv.getBdvHandle().getViewerPanel().state().getViewerTransform(view);
-		final BdvStackSource<?> old = bdv;
-
-		reloadButton.setEnabled(false);
-		okButton.setEnabled(false);
-		reloadButton.setText("Reloading…");
-
-		new SwingWorker<BdvStackSource<?>, Void>() {
-			@Override
-			protected BdvStackSource<?> doInBackground() throws Exception {
-				return MovieViewer.show(cfg, true);
-			}
-
-			@Override
-			protected void done() {
-				reloadButton.setEnabled(true);
-				okButton.setEnabled(true);
-				reloadButton.setText("Reload preview");
-				try {
-					bdv = get();
-					bdv.getBdvHandle().getViewerPanel().state().setViewerTransform(view);
-					old.getBdvHandle().close();
-					loadedSig = sig();
-				} catch (final Exception ex) {
-					ex.printStackTrace();
-					JOptionPane.showMessageDialog(IntensityFrame.this, "Reload failed:\n" + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
-					bdv = old;
-				}
-			}
-		}.execute();
+		pack();
+		setLocationRelativeTo(null);
 	}
 
 	private void onOk() {
-		if (!sig().equals(loadedSig)) {
+		if (form.isReloading())
+			return;
+		if (!form.commitSize())
+			return;
+		if (form.needsReload()) {
 			JOptionPane.showMessageDialog(this,
 					"Values changed since the last preview – reloading.\nPress OK again once it looks right.",
 					"Not previewed yet", JOptionPane.INFORMATION_MESSAGE);
-			onReload();
+			form.reload(null);
 			return;
 		}
-		new NavigatorFrame(cfg, bdv).setVisible(true);
+		new NavigatorFrame(cfg, form.viewer()).setVisible(true);
 		setVisible(false);
 		dispose();
 	}

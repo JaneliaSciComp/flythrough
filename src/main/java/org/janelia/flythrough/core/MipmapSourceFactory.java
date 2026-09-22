@@ -66,6 +66,8 @@ public final class MipmapSourceFactory {
 	 * @param scalePrefix "" for OME-Zarr (levels named 0,1,2,…), "s" for N5 (s0,s1,…)
 	 * @param clipMin/clipMax histogram clip range (only used for 16-bit sources)
 	 * @param claheSlope CLAHE clip-limit slope (the old hardcoded 1.5f)
+	 * @param voxelSizeOverride scale-bar voxel size overriding the metadata's; see
+	 *        {@link ZarrScaleMetadata#voxelDimensions(double, String)}. Blank / null = use metadata.
 	 * @param volatileAccess build volatile-backed cells (for an interactive viewer with
 	 *        a fetch queue). Pass {@code false} for offscreen/headless rendering so cells
 	 *        load synchronously on demand at any position (a non-volatile viewer has no
@@ -82,6 +84,7 @@ public final class MipmapSourceFactory {
 			final double expansionFactor,
 			final float claheSlope,
 			final String scalePrefix,
+			final String voxelSizeOverride,
 			final boolean volatileAccess) throws IOException {
 
 		final java.util.Set<AccessFlags> accessFlags =
@@ -100,7 +103,7 @@ public final class MipmapSourceFactory {
 
 		final ZarrScaleMetadata meta = ZarrScaleMetadata.read(n5, n5Group, numScales);
 		final double[][] scales = meta.mipmapScales(numScales);
-		final VoxelDimensions voxelDimensions = meta.voxelDimensions(expansionFactor);
+		final VoxelDimensions voxelDimensions = meta.voxelDimensions(expansionFactor, voxelSizeOverride);
 
 		final RandomAccessibleInterval<UnsignedByteType>[] mipmaps =
 				(RandomAccessibleInterval<UnsignedByteType>[]) new RandomAccessibleInterval[numScales];

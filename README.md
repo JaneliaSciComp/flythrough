@@ -29,7 +29,7 @@ java -jar target/flythrough-0.0.1-SNAPSHOT.jar
 ```
 
 - **Setup**: enter the data path, output (movie) directory, expansion factor,
-  voxel size (optional), canvas size and FPS. The two path fields accept
+  voxel size (optional), orientation, canvas size and FPS. The two path fields accept
   files/folders dropped from the desktop. Leave the canvas size blank to size it
   from the data (see [Defaults from the data](#defaults-from-the-data)).
 - **Intensity**: a BigDataViewer window opens with the defaults. Adjust
@@ -47,10 +47,25 @@ java -jar target/flythrough-0.0.1-SNAPSHOT.jar
 
 ### 2. Edit a saved movie
 
-Press **Edit config…** on the setup page and pick a `movie-config.json`. Its
-values fill the form, and **Start → Intensity** walks it back through the same
-stages — intensity, navigate, verify — with the existing key points and timing
-in place. Capture more key points with **T**, reorder or retime them, then save.
+Drop a saved `movie-config.json` onto the **Edit saved config(s)** field on the
+setup page, or type a path there and press **Edit**. Its values fill the form,
+and **Start → Intensity** walks it back through the same stages — intensity,
+navigate, verify — with the existing key points and timing in place. The viewer
+opens on the movie's **first key point**, so the preview shows the movie as it
+starts rather than BigDataViewer's default view. Capture more key points with
+**T**, reorder or retime them, then save.
+
+The field takes globs, and dropping several files at once works too:
+
+```
+~/movies/one/movie-config.json              one movie
+~/movies/big/panel-*/movie-config.json      every panel of a multi-volume movie
+~/movies/**/movie-config.json               everything underneath
+```
+
+`*` and `?` match within one name and `**` crosses directories. Matches are
+sorted in natural order, so `panel-2` comes before `panel-10`. **One** match is
+edited on the setup page; **several** open the multi-volume editor.
 
 The edited config is written back to the file it was loaded from, not to the
 canonical `<moviePath>/movie-config.json`, so a config kept under another name
@@ -58,9 +73,15 @@ stays where it is. Values you already chose are preserved rather than
 re-detected: a clip range that is not the full 0–65535 is left alone, and a
 screen size is only recomputed if you blank the field.
 
-To edit a whole multi-volume movie, press **New multi-volume…** and then
-**Load configs…**, and pick the panels' `movie-config.json` files (they live in
-`<movie output directory>/panel-N/`). One tab per config, prefilled; the run
+A glob that matches several panels goes straight to the multi-volume editor,
+which is the quickest way in:
+
+```
+~/movies/big/panel-*/movie-config.json
+```
+
+The same field exists there as **Load saved** (drop files or type a glob), so
+panels can be swapped in after the fact. One tab per config, prefilled; the run
 then proceeds exactly as authoring does — intensity for all panels, then key
 points panel by panel — with each panel's existing key points and timing in
 place.
@@ -176,6 +197,29 @@ Each config renders to its own `images/` folder as usual; the tiled frames go to
 is as long as the longest. `--rows` and `--columns` are both required, and the
 layout is checked before any rendering starts.
 
+## Orientation
+
+**Reflect across x axis**, **reflect across y axis** and **Rotation** (degrees
+clockwise, in the XY plane) re-orient a volume from the setup form, per dataset
+— so panels of a multi-volume movie can be brought into the same frame of
+reference. The named axis is the mirror line, so reflecting across the x axis
+flips top↔bottom and across the y axis flips left↔right. Reflections are applied
+first, then the rotation, both about the centre of the level-0 voxel grid.
+
+They ride on the **source transform**, so they move the data rather than the
+camera, and navigating and capturing afterwards works in the re-oriented frame.
+
+A key point stores a source-voxel-to-screen mapping, which means it *absorbs*
+the orientation it was captured under. Changing the orientation of a movie that
+already has key points therefore has to turn those key points too, and editing
+one does: each captured view is rotated about the centre of its frame, so
+whatever was centred stays centred and the image turns around it — the same
+result as having authored the movie in the new orientation. Existing key points
+are never invalidated.
+
+An auto-sized canvas follows the rotation too: rotating a landscape volume by
+90° gives a portrait canvas.
+
 ## Defaults from the data
 
 Rather than opening at fixed constants, a new movie takes its starting values
@@ -224,6 +268,9 @@ control:
   "moviePath": "/path/to/output",
   "voxelSize": "535 nm",
   "expansionFactor": 30.0,
+  "reflectAcrossX": false,
+  "reflectAcrossY": false,
+  "rotationDegrees": 0.0,
   "normalization": "CLAHE",
   "claheSlope": 1.5,
   "histogramMin": 250,

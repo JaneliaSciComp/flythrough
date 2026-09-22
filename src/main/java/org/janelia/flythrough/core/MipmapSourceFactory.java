@@ -30,6 +30,7 @@ package org.janelia.flythrough.core;
 import java.io.IOException;
 import java.util.Arrays;
 
+import org.janelia.flythrough.MovieConfig;
 import org.janelia.flythrough.imported.CLLCN;
 import org.janelia.flythrough.imported.ImageJStackOp;
 import org.janelia.flythrough.imported.Lazy;
@@ -63,11 +64,7 @@ public final class MipmapSourceFactory {
 	private MipmapSourceFactory() {}
 
 	/**
-	 * @param scalePrefix "" for OME-Zarr (levels named 0,1,2,…), "s" for N5 (s0,s1,…)
-	 * @param clipMin/clipMax histogram clip range (only used for 16-bit sources)
-	 * @param claheSlope CLAHE clip-limit slope (the old hardcoded 1.5f)
-	 * @param voxelSizeOverride scale-bar voxel size overriding the metadata's; see
-	 *        {@link ZarrScaleMetadata#voxelDimensions(double, String)}. Blank / null = use metadata.
+	 * @param cfg dataset location, normalization, clip range and orientation
 	 * @param volatileAccess build volatile-backed cells (for an interactive viewer with
 	 *        a fetch queue). Pass {@code false} for offscreen/headless rendering so cells
 	 *        load synchronously on demand at any position (a non-volatile viewer has no
@@ -75,17 +72,17 @@ public final class MipmapSourceFactory {
 	 */
 	@SuppressWarnings({"unchecked", "rawtypes"})
 	public static RandomAccessibleIntervalMipmapSource<UnsignedByteType> create(
-			final String n5Path,
-			final String n5Group,
-			final Normalization normalization,
-			final boolean invert,
-			final int clipMin,
-			final int clipMax,
-			final double expansionFactor,
-			final float claheSlope,
-			final String scalePrefix,
-			final String voxelSizeOverride,
+			final MovieConfig cfg,
 			final boolean volatileAccess) throws IOException {
+
+		final String n5Path = cfg.dataPath;
+		final String n5Group = cfg.dataGroup;
+		final String scalePrefix = cfg.scalePrefix;
+		final Normalization normalization = cfg.normalizationEnum();
+		final boolean invert = cfg.invert;
+		final int clipMin = cfg.histogramMin;
+		final int clipMax = cfg.histogramMax;
+		final float claheSlope = cfg.claheSlope;
 
 		final java.util.Set<AccessFlags> accessFlags =
 				volatileAccess ? AccessFlags.setOf(AccessFlags.VOLATILE) : AccessFlags.setOf();
@@ -100,7 +97,7 @@ public final class MipmapSourceFactory {
 
 		final ZarrScaleMetadata meta = ZarrScaleMetadata.read(n5, n5Group, numScales);
 		final double[][] scales = meta.mipmapScales(numScales);
-		final VoxelDimensions voxelDimensions = meta.voxelDimensions(expansionFactor, voxelSizeOverride);
+		final VoxelDimensions voxelDimensions = meta.voxelDimensions(cfg.expansionFactor, cfg.voxelSize);
 
 		final RandomAccessibleInterval<UnsignedByteType>[] mipmaps =
 				(RandomAccessibleInterval<UnsignedByteType>[]) new RandomAccessibleInterval[numScales];
@@ -198,11 +195,19 @@ public final class MipmapSourceFactory {
 			System.out.println("s" + scaleIndex + ": scale " + Arrays.toString(scales[scaleIndex]));
 		}
 
+		// reflections and rotation ride on the source transform, so they move the
+		// data rather than the camera and leave captured key points valid
+		final double[] centre = {
+				(mipmaps[0].min(0) + mipmaps[0].max(0) + 1) / 2.0,
+				(mipmaps[0].min(1) + mipmaps[0].max(1) + 1) / 2.0,
+				(mipmaps[0].min(2) + mipmaps[0].max(2) + 1) / 2.0};
+
 		return new RandomAccessibleIntervalMipmapSource<>(
 				mipmaps,
 				new UnsignedByteType(),
 				scales,
 				voxelDimensions,
+				ViewTransforms.orientation(cfg.reflectAcrossX, cfg.reflectAcrossY, cfg.rotationDegrees, centre),
 				"movie");
 	}
 

@@ -83,6 +83,16 @@ public final class DatasetDefaults {
 		public double aspect() {
 			return dims[0] > 0 && dims[1] > 0 ? dims[0] / (double) dims[1] : 1.0;
 		}
+
+		/**
+		 * The aspect the volume presents once turned, which is what the canvas has
+		 * to match — a 90&deg; rotation swaps a landscape volume to portrait.
+		 */
+		public double aspect(final double rotationDegrees) {
+			if (dims[0] <= 0 || dims[1] <= 0)
+				return 1.0;
+			return ViewTransforms.rotatedAspect(dims[0], dims[1], rotationDegrees);
+		}
 	}
 
 	/**
@@ -295,7 +305,7 @@ public final class DatasetDefaults {
 			}
 			if (wantSize) {
 				autoSized.add(cfg);
-				aspects.add(p.aspect());
+				aspects.add(p.aspect(cfg.rotationDegrees));
 			}
 		}
 		if (autoSized.isEmpty())

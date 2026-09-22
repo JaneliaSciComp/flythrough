@@ -38,6 +38,7 @@ import java.util.List;
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
@@ -47,11 +48,11 @@ import javax.swing.JPanel;
 import javax.swing.JTextField;
 import javax.swing.SwingWorker;
 import javax.swing.TransferHandler;
-import javax.swing.filechooser.FileNameExtensionFilter;
 
 import org.janelia.flythrough.MovieConfig;
 import org.janelia.flythrough.core.DatasetDefaults;
 import org.janelia.flythrough.core.MovieViewer;
+import org.janelia.flythrough.core.ViewTransforms;
 
 import bdv.util.BdvStackSource;
 
@@ -81,6 +82,9 @@ public class SetupPanel extends JFrame {
 		private final JTextField moviePath = new JTextField(36);
 		private final JTextField expansionFactor = new JTextField("1.0", 8);
 		private final JTextField voxelSize = new JTextField("", 12);
+		private final JCheckBox reflectAcrossX = new JCheckBox("across x axis");
+		private final JCheckBox reflectAcrossY = new JCheckBox("across y axis");
+		private final JTextField rotationDegrees = new JTextField("0", 6);
 		private final JTextField screenWidth = new JTextField("", 8);
 		private final JTextField screenHeight = new JTextField("", 8);
 
@@ -108,6 +112,18 @@ public class SetupPanel extends JFrame {
 					+ "One number (isotropic) or three (x y z), optional unit:<br>"
 					+ "<tt>535 nm</tt> &nbsp; <tt>0.535</tt> &nbsp; <tt>0.2 0.2 0.5 micrometer</tt></html>");
 			row = addRow(this, c, row, "Voxel size (blank = from metadata):", voxelSize);
+
+			// orientation rides on the source transform, so it turns the data, not the
+			// camera, and stays valid if key points were already captured
+			final JPanel reflect = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 0));
+			reflect.add(reflectAcrossX);
+			reflect.add(reflectAcrossY);
+			reflect.setToolTipText("<html>Mirror the volume about its centre, before any rotation.<br>"
+					+ "The named axis is the mirror line: <b>across x axis</b> flips top↔bottom,<br>"
+					+ "<b>across y axis</b> flips left↔right.</html>");
+			row = addRow(this, c, row, "Reflect:", reflect);
+			rotationDegrees.setToolTipText("Clockwise in-plane rotation about the volume centre, in degrees. Applied after the reflections.");
+			row = addRow(this, c, row, "Rotation (degrees, CW):", rotationDegrees);
 			final String sizeTip = "Blank uses the dataset's X:Y aspect ratio, at "
 					+ DatasetDefaults.TARGET_LONGEST_SIDE + " px on the longest side.";
 			screenWidth.setToolTipText(sizeTip);
@@ -143,6 +159,10 @@ public class SetupPanel extends JFrame {
 				cfg.moviePath = moviePath.getText().trim();
 			cfg.expansionFactor = Double.parseDouble(expansionFactor.getText().trim());
 			cfg.voxelSize = voxelSize.getText().trim();
+			cfg.reflectAcrossX = reflectAcrossX.isSelected();
+			cfg.reflectAcrossY = reflectAcrossY.isSelected();
+			final String deg = rotationDegrees.getText().trim();
+			cfg.rotationDegrees = deg.isEmpty() ? 0.0 : Double.parseDouble(deg);
 			cfg.screenWidth = autoOrInt(screenWidth);
 			cfg.screenHeight = autoOrInt(screenHeight);
 		}
@@ -156,6 +176,9 @@ public class SetupPanel extends JFrame {
 				moviePath.setText(nullToEmpty(cfg.moviePath));
 			expansionFactor.setText(Double.toString(cfg.expansionFactor));
 			voxelSize.setText(nullToEmpty(cfg.voxelSize));
+			reflectAcrossX.setSelected(cfg.reflectAcrossX);
+			reflectAcrossY.setSelected(cfg.reflectAcrossY);
+			rotationDegrees.setText(Double.toString(cfg.rotationDegrees));
 			screenWidth.setText(cfg.screenWidth > 0 ? Integer.toString(cfg.screenWidth) : "");
 			screenHeight.setText(cfg.screenHeight > 0 ? Integer.toString(cfg.screenHeight) : "");
 		}
@@ -238,6 +261,49 @@ public class SetupPanel extends JFrame {
 		});
 	}
 
+	/**
+	 * Accept files dropped from the desktop, or dropped text treated as a path or
+	 * glob, and hand the matches to {@code onFiles}. Unlike the single-field drop,
+	 * this keeps every file in the drop.
+	 */
+	static void installFilesDrop(final JTextField field, final java.util.function.Consumer<List<File>> onFiles) {
+		field.setTransferHandler(new TransferHandler() {
+			private static final long serialVersionUID = 1L;
+
+			@Override
+			public boolean canImport(final TransferSupport s) {
+				return s.isDataFlavorSupported(DataFlavor.javaFileListFlavor)
+						|| s.isDataFlavorSupported(DataFlavor.stringFlavor);
+			}
+
+			@Override
+			public boolean importData(final TransferSupport s) {
+				try {
+					if (s.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+						final List<?> dropped = (List<?>) s.getTransferable().getTransferData(DataFlavor.javaFileListFlavor);
+						final List<File> files = new java.util.ArrayList<>();
+						for (final Object o : dropped)
+							files.add((File) o);
+						files.sort((a, b) -> MovieConfig.naturalCompare(a.getAbsolutePath(), b.getAbsolutePath()));
+						if (files.size() == 1)
+							field.setText(files.get(0).getAbsolutePath());
+						else
+							field.setText(files.size() + " files dropped");
+						onFiles.accept(files);
+					} else {
+						final String text = ((String) s.getTransferable().getTransferData(DataFlavor.stringFlavor)).trim();
+						field.setText(text);
+						onFiles.accept(MovieConfig.matching(text));
+					}
+					return true;
+				} catch (final Exception ex) {
+					ex.printStackTrace();
+					return false;
+				}
+			}
+		});
+	}
+
 	/** A path field with a browse button and desktop drag-and-drop. */
 	static JPanel browseField(final JTextField field, final boolean filesAndDirs) {
 		DatasetForm.installDrop(field, filesAndDirs);
@@ -260,7 +326,8 @@ public class SetupPanel extends JFrame {
 	private final JTextField fps = new JTextField("60", 8);
 
 	private final JButton startButton = new JButton("Start → Intensity");
-	private final JButton editButton = new JButton("Edit config…");
+	private final JTextField editPattern = new JTextField(30);
+	private final JButton editButton = new JButton("Edit");
 	private final JButton multiButton = new JButton("New multi-volume…");
 	private final JButton combineButton = new JButton("Combine configs…");
 
@@ -292,18 +359,35 @@ public class SetupPanel extends JFrame {
 		form.add(canvas);
 
 		startButton.addActionListener(e -> onStart());
-		editButton.setToolTipText("Load a saved movie-config.json and walk it back through the stages");
-		editButton.addActionListener(e -> onEdit());
+
+		final String editTip = "<html>Drop saved <tt>movie-config.json</tt> files here, or type a path or glob:<br>"
+				+ "<tt>~/movies/one/movie-config.json</tt><br>"
+				+ "<tt>~/movies/big/panel-*/movie-config.json</tt><br>"
+				+ "One file is edited here; several open the multi-volume editor.</html>";
+		editPattern.setToolTipText(editTip);
+		editButton.setToolTipText(editTip);
+		installFilesDrop(editPattern, this::onEditFiles);
+		editPattern.addActionListener(e -> onEditPattern());
+		editButton.addActionListener(e -> onEditPattern());
 		multiButton.setToolTipText("Author several volumes together, side by side, from scratch");
 		multiButton.addActionListener(e -> new MultiAuthorFrame().setVisible(true));
 		combineButton.setToolTipText("Tile movie configs you have already authored into one side-by-side movie");
 		combineButton.addActionListener(e -> new MultiFrame().setVisible(true));
 
+		final JPanel edit = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 0));
+		edit.setBorder(BorderFactory.createTitledBorder("Edit saved config(s) — drop files, or type a path / glob"));
+		edit.add(editPattern);
+		edit.add(editButton);
+
+		final JPanel buttons = new JPanel();
+		buttons.add(startButton);
+		buttons.add(multiButton);
+		buttons.add(combineButton);
+
 		final JPanel south = new JPanel();
-		south.add(startButton);
-		south.add(editButton);
-		south.add(multiButton);
-		south.add(combineButton);
+		south.setLayout(new BoxLayout(south, BoxLayout.Y_AXIS));
+		south.add(edit);
+		south.add(buttons);
 
 		getContentPane().setLayout(new BorderLayout());
 		getContentPane().add(form, BorderLayout.CENTER);
@@ -328,26 +412,45 @@ public class SetupPanel extends JFrame {
 		final MovieConfig cfg = editing != null ? editing : new MovieConfig();
 		dataset.readInto(cfg);
 		cfg.fps = Integer.parseInt(fps.getText().trim());
+		// a key point absorbs the source orientation, so re-orienting an edited movie
+		// has to turn the captured views too or it would silently do nothing
+		cfg.applyOrientationToKeyPoints();
 		return cfg;
 	}
 
-	private void onEdit() {
-		final JFileChooser chooser = new JFileChooser();
-		chooser.setFileFilter(new FileNameExtensionFilter("Movie config (*.json)", "json"));
-		if (!dataset.dataPathText().isEmpty())
-			chooser.setCurrentDirectory(new File(dataset.dataPathText()).getParentFile());
-		if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION)
-			return;
+	private void onEditPattern() {
+		try {
+			onEditFiles(MovieConfig.matching(editPattern.getText()));
+		} catch (final Exception ex) {
+			ex.printStackTrace();
+			JOptionPane.showMessageDialog(this, "Could not expand that path:\n" + ex.getMessage(),
+					"Error", JOptionPane.ERROR_MESSAGE);
+		}
+	}
 
-		final File f = chooser.getSelectedFile();
+	/**
+	 * Edit the given configs: one here, several in the multi-volume editor (a glob
+	 * over a movie's {@code panel-*} folders naturally picks up all of them).
+	 */
+	private void onEditFiles(final List<File> files) {
+		if (files == null || files.isEmpty()) {
+			JOptionPane.showMessageDialog(this, "No config files matched.", "Nothing to edit", JOptionPane.WARNING_MESSAGE);
+			return;
+		}
+		if (files.size() > 1) {
+			new MultiAuthorFrame(files).setVisible(true);
+			return;
+		}
+
+		final File f = files.get(0);
 		try {
 			final MovieConfig cfg = MovieConfig.load(f);
 			editing = cfg;
 			dataset.loadFrom(cfg);
 			fps.setText(Integer.toString(cfg.fps));
+			editPattern.setText(f.getAbsolutePath());
 			setTitle("Movie Maker – Setup (editing " + f.getName() + ": "
 					+ cfg.keyPoints.size() + " key point(s))");
-			startButton.setText("Start → Intensity");
 		} catch (final Exception ex) {
 			ex.printStackTrace();
 			JOptionPane.showMessageDialog(this, "Failed to load " + f + ":\n" + ex.getMessage(),
@@ -383,6 +486,7 @@ public class SetupPanel extends JFrame {
 			protected void done() {
 				try {
 					final BdvStackSource<?> bdv = get();
+					ViewTransforms.showFirstKeyPoint(bdv.getBdvHandle().getViewerPanel(), cfg);
 					new IntensityFrame(cfg, bdv).setVisible(true);
 					setVisible(false);
 					dispose();

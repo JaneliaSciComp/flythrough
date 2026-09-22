@@ -56,18 +56,8 @@ public final class MovieViewer {
 
 	public static BdvStackSource<?> show(final MovieConfig cfg, final boolean interactive) throws IOException {
 
-		final RandomAccessibleIntervalMipmapSource<UnsignedByteType> source = MipmapSourceFactory.create(
-				cfg.dataPath,
-				cfg.dataGroup,
-				cfg.normalizationEnum(),
-				cfg.invert,
-				cfg.histogramMin,
-				cfg.histogramMax,
-				cfg.expansionFactor,
-				cfg.claheSlope,
-				cfg.scalePrefix,
-				cfg.voxelSize,
-				interactive);
+		final RandomAccessibleIntervalMipmapSource<UnsignedByteType> source =
+				MipmapSourceFactory.create(cfg, interactive);
 
 		final int threads = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
 

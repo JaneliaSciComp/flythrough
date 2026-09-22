@@ -43,7 +43,6 @@ import java.util.List;
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
 import javax.swing.JCheckBox;
-import javax.swing.JFileChooser;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JFrame;
@@ -55,13 +54,13 @@ import javax.swing.JTabbedPane;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
-import javax.swing.filechooser.FileNameExtensionFilter;
 
 import org.janelia.flythrough.Flythrough;
 import org.janelia.flythrough.MovieConfig;
 import org.janelia.flythrough.core.DatasetDefaults;
 import org.janelia.flythrough.core.MovieViewer;
 import org.janelia.flythrough.core.MultiMovie;
+import org.janelia.flythrough.core.ViewTransforms;
 
 import bdv.util.BdvStackSource;
 
@@ -109,7 +108,8 @@ public class MultiAuthorFrame extends JFrame {
 	private final JTextField cols = new JTextField("", 3);
 	private final JLabel gridLabel = new JLabel();
 
-	private final JButton loadPanels = new JButton("Load configs…");
+	private final JTextField loadPattern = new JTextField(26);
+	private final JButton loadPanels = new JButton("Load");
 	private final JButton addPanel = new JButton("Add panel");
 	private final JButton removePanel = new JButton("Remove panel");
 	private final JButton startButton = new JButton("Open all → Intensity");
@@ -129,11 +129,20 @@ public class MultiAuthorFrame extends JFrame {
 	private int currentPanel = 0;
 
 	public MultiAuthorFrame() {
+		this(java.util.Collections.emptyList());
+	}
+
+	/** @param configFiles saved panels to edit, or empty to start a new movie */
+	public MultiAuthorFrame(final List<File> configFiles) {
 		super("Movie Maker – Multi-volume setup");
 		setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
 		buildUi();
-		addPanelTab();
-		addPanelTab();
+		if (configFiles.isEmpty()) {
+			addPanelTab();
+			addPanelTab();
+		} else {
+			loadConfigs(configFiles);
+		}
 		pack();
 		setLocationRelativeTo(null);
 	}
@@ -176,8 +185,14 @@ public class MultiAuthorFrame extends JFrame {
 		// pick one out of a stack of otherwise identical viewer windows
 		tabs.addChangeListener(e -> raisePanel(tabs.getSelectedIndex(), false));
 
-		loadPanels.setToolTipText("Edit an existing multi-volume movie: pick its panels' movie-config.json files");
-		loadPanels.addActionListener(e -> onLoadConfigs());
+		final String loadTip = "<html>Edit an existing multi-volume movie.<br>"
+				+ "Drop its panels' <tt>movie-config.json</tt> files here, or type a glob:<br>"
+				+ "<tt>~/movies/big/panel-*/movie-config.json</tt></html>";
+		loadPattern.setToolTipText(loadTip);
+		loadPanels.setToolTipText(loadTip);
+		SetupPanel.installFilesDrop(loadPattern, this::loadConfigs);
+		loadPattern.addActionListener(e -> onLoadPattern());
+		loadPanels.addActionListener(e -> onLoadPattern());
 		addPanel.addActionListener(e -> addPanelTab());
 		removePanel.addActionListener(e -> removePanelTab());
 		startButton.addActionListener(e -> onStart());
@@ -190,6 +205,8 @@ public class MultiAuthorFrame extends JFrame {
 		final JPanel tabButtons = new JPanel(new FlowLayout(FlowLayout.LEFT));
 		tabButtons.add(addPanel);
 		tabButtons.add(removePanel);
+		tabButtons.add(new JLabel("   Load saved:"));
+		tabButtons.add(loadPattern);
 		tabButtons.add(loadPanels);
 
 		final JPanel top = new JPanel(new BorderLayout());
@@ -249,16 +266,25 @@ public class MultiAuthorFrame extends JFrame {
 		updateGridLabel();
 	}
 
+	private void onLoadPattern() {
+		try {
+			loadConfigs(MovieConfig.matching(loadPattern.getText()));
+		} catch (final Exception ex) {
+			ex.printStackTrace();
+			JOptionPane.showMessageDialog(this, "Could not expand that path:\n" + ex.getMessage(),
+					"Error", JOptionPane.ERROR_MESSAGE);
+		}
+	}
+
 	/** Replace the panels with the ones in a set of saved configs, for editing. */
-	private void onLoadConfigs() {
-		final JFileChooser chooser = new JFileChooser();
-		chooser.setMultiSelectionEnabled(true);
-		chooser.setFileFilter(new FileNameExtensionFilter("Movie config (*.json)", "json"));
-		if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION)
+	private void loadConfigs(final List<File> files) {
+		if (files == null || files.isEmpty()) {
+			JOptionPane.showMessageDialog(this, "No config files matched.", "Nothing to load", JOptionPane.WARNING_MESSAGE);
 			return;
+		}
 
 		final List<MovieConfig> picked = new ArrayList<>();
-		for (final File f : chooser.getSelectedFiles()) {
+		for (final File f : files) {
 			try {
 				picked.add(MovieConfig.load(f));
 			} catch (final Exception ex) {
@@ -385,6 +411,8 @@ public class MultiAuthorFrame extends JFrame {
 				if (cfg.moviePath == null || cfg.moviePath.trim().isEmpty())
 					cfg.moviePath = panelDir(i).getAbsolutePath();
 				cfg.fps = Integer.parseInt(fps.getText().trim());
+				// as in the single-movie setup: turn captured views with the orientation
+				cfg.applyOrientationToKeyPoints();
 				cfgs.add(cfg);
 			}
 		} catch (final NumberFormatException ex) {
@@ -432,6 +460,9 @@ public class MultiAuthorFrame extends JFrame {
 				startButton.setText("Open all → Intensity");
 				try {
 					viewers.addAll(get());
+					for (int i = 0; i < viewers.size(); ++i)
+						ViewTransforms.showFirstKeyPoint(
+								viewers.get(i).getBdvHandle().getViewerPanel(), cfgs.get(i));
 					openIntensityTabs();
 				} catch (final Exception ex) {
 					ex.printStackTrace();
@@ -448,6 +479,7 @@ public class MultiAuthorFrame extends JFrame {
 		startButton.setEnabled(editable);
 		addPanel.setEnabled(editable);
 		loadPanels.setEnabled(editable);
+		loadPattern.setEnabled(editable);
 		removePanel.setEnabled(editable && forms.size() > 1);
 		for (final SetupPanel.DatasetForm f : forms)
 			f.setEnabled(editable);

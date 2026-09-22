@@ -10,7 +10,7 @@ setup → intensity/CLAHE preview → interactive keyframe capture → visual ve
 ```
 
 Several volumes can also be authored together and rendered side by side into one
-movie — see [Multi-volume movies](#3-multi-volume-movies-several-volumes-side-by-side).
+movie — see [Multi-volume movies](#4-multi-volume-movies-several-volumes-side-by-side).
 
 ## Build
 
@@ -29,8 +29,9 @@ java -jar target/flythrough-0.0.1-SNAPSHOT.jar
 ```
 
 - **Setup**: enter the data path, output (movie) directory, expansion factor,
-  voxel size (optional), canvas size and FPS. The two path fields accept files/folders dropped from the
-  desktop.
+  voxel size (optional), canvas size and FPS. The two path fields accept
+  files/folders dropped from the desktop. Leave the canvas size blank to size it
+  from the data (see [Defaults from the data](#defaults-from-the-data)).
 - **Intensity**: a BigDataViewer window opens with the defaults. Adjust
   normalization, CLAHE slope, clip min/max and invert, press **Reload preview** to
   see them (the current view is kept), and **OK** when you are happy. The screen
@@ -44,7 +45,32 @@ java -jar target/flythrough-0.0.1-SNAPSHOT.jar
   **hold** on the first key point, and optionally **return to the first key
   point** at the end. Drag thumbnails to reorder. Save the config and/or render.
 
-### 2. Render from a config (headless)
+### 2. Edit a saved movie
+
+Press **Edit config…** on the setup page and pick a `movie-config.json`. Its
+values fill the form, and **Start → Intensity** walks it back through the same
+stages — intensity, navigate, verify — with the existing key points and timing
+in place. Capture more key points with **T**, reorder or retime them, then save.
+
+The edited config is written back to the file it was loaded from, not to the
+canonical `<moviePath>/movie-config.json`, so a config kept under another name
+stays where it is. Values you already chose are preserved rather than
+re-detected: a clip range that is not the full 0–65535 is left alone, and a
+screen size is only recomputed if you blank the field.
+
+To edit a whole multi-volume movie, press **New multi-volume…** and then
+**Load configs…**, and pick the panels' `movie-config.json` files (they live in
+`<movie output directory>/panel-N/`). One tab per config, prefilled; the run
+then proceeds exactly as authoring does — intensity for all panels, then key
+points panel by panel — with each panel's existing key points and timing in
+place.
+
+Loaded panels keep their **own** output directories, so their rendered frames
+stay where they are; the shared directory field is prefilled from their common
+parent and is only used for `combined` and for any panel you **Add** afterwards.
+The grid is not stored in a config, so rows and columns have to be set again.
+
+### 3. Render from a config (headless)
 
 ```bash
 java -jar target/flythrough-0.0.1-SNAPSHOT.jar --config movie-config.json
@@ -56,12 +82,12 @@ Assemble into a video with e.g. ffmpeg:
 
 ```bash
 cd <moviePath>/images
-ffmpeg -r 30 -i img-%04d.png -c:v libx264 -pix_fmt yuv420p ../movie.mp4
+ffmpeg -r 60 -i img-%04d.png -c:v libx264 -pix_fmt yuv420p ../movie.mp4
 ```
 
 (For a multi-volume movie this is the `combined/images` folder.)
 
-### 3. Multi-volume movies (several volumes side by side)
+### 4. Multi-volume movies (several volumes side by side)
 
 A multi-volume movie is N independent movies tiled into a grid: each panel has
 its own dataset, key points, timing and canvas size, and only the frame index
@@ -108,7 +134,9 @@ panels → intensity (all at once, comparable) → key points (one panel at a ti
 - **Intensity**: every panel's viewer opens, and the tabs switch from dataset
   settings to intensity controls — one window, one tab per panel, so
   normalization, CLAHE slope, clipping and invert can be tuned *against each
-  other*. **Reload preview** rebuilds that panel's viewer. **Screen size** can
+  other*. Selecting a tab raises that panel's viewer window, which is how you
+  pick one out of a stack of them. **Reload preview** rebuilds that panel's
+  viewer. **Screen size** can
   also be changed here and applies live without a reload, so panel sizes can be
   judged against each other in the grid. **Compare layout** tiles what the
   viewers are showing right now, which is how you tell whether the panels match
@@ -148,6 +176,43 @@ Each config renders to its own `images/` folder as usual; the tiled frames go to
 is as long as the longest. `--rows` and `--columns` are both required, and the
 layout is checked before any rendering starts.
 
+## Defaults from the data
+
+Rather than opening at fixed constants, a new movie takes its starting values
+from the dataset when you press **Start → Intensity** (or **Open all →
+Intensity**):
+
+- **Canvas size** — leave the screen width/height blank and the canvas is built
+  from that dataset's level-0 X:Y aspect ratio, 1024 px on the longest side and
+  both sides even. A panel given an explicit size always keeps it.
+
+  For a multi-volume movie, **Auto size — match** decides how much the
+  auto-sized panels are made to agree. Each panel's standalone canvas is the
+  baseline, and the shared values are the mean of those:
+
+  | match | result |
+  |---|---|
+  | neither | each panel keeps its own canvas |
+  | `height` | one shared height; each width follows that panel's aspect |
+  | `width` | one shared width; each height follows |
+  | both | one shared canvas, averaged |
+
+  `height` is usually what a single-row grid wants, `width` a single-column one,
+  and both a regular rectangular grid.
+- **Histogram clip range** — 16-bit data gets a clip range chosen the way Fiji's
+  **Image → Adjust → Brightness/Contrast → Auto** does: a 256-bin histogram,
+  cutoffs at 1/5000 of the sampled pixels, and bins holding more than a tenth of
+  them ignored so a large flat background does not anchor the minimum at 0. The
+  histogram is sampled from a centred box of the coarsest scale level, which
+  costs a few blocks rather than a pass over the volume. 8-bit data is not
+  clipped, so nothing is detected for it.
+
+Both are only starting points — the intensity stage shows the chosen values and
+lets you change them, and a saved config is never re-detected, so
+`--config` renders exactly what the file says.
+
+`fps` defaults to 60.
+
 ## Config file
 
 `movie-config.json` (written to the movie directory) is hand-editable for fine
@@ -165,7 +230,7 @@ control:
   "histogramMax": 2000,
   "screenWidth": 1050,
   "screenHeight": 750,
-  "fps": 30,
+  "fps": 60,
   "holdFirstFrames": 120,
   "returnToFirst": true,
   "returnFrames": 120,

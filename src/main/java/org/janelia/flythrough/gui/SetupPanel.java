@@ -47,6 +47,7 @@ import javax.swing.JPanel;
 import javax.swing.JTextField;
 import javax.swing.SwingWorker;
 import javax.swing.TransferHandler;
+import javax.swing.filechooser.FileNameExtensionFilter;
 
 import org.janelia.flythrough.MovieConfig;
 import org.janelia.flythrough.core.DatasetDefaults;
@@ -146,6 +147,23 @@ public class SetupPanel extends JFrame {
 			cfg.screenHeight = autoOrInt(screenHeight);
 		}
 
+		/** Show {@code cfg}'s values, for editing a saved movie. */
+		public void loadFrom(final MovieConfig cfg) {
+			dataPath.setText(nullToEmpty(cfg.dataPath));
+			dataGroup.setText(nullToEmpty(cfg.dataGroup));
+			scalePrefix.setSelectedItem(nullToEmpty(cfg.scalePrefix));
+			if (ownMoviePath)
+				moviePath.setText(nullToEmpty(cfg.moviePath));
+			expansionFactor.setText(Double.toString(cfg.expansionFactor));
+			voxelSize.setText(nullToEmpty(cfg.voxelSize));
+			screenWidth.setText(cfg.screenWidth > 0 ? Integer.toString(cfg.screenWidth) : "");
+			screenHeight.setText(cfg.screenHeight > 0 ? Integer.toString(cfg.screenHeight) : "");
+		}
+
+		private static String nullToEmpty(final String s) {
+			return s == null ? "" : s;
+		}
+
 		/** A blank size field means "work it out from the data"; {@link DatasetDefaults} fills it in. */
 		private static int autoOrInt(final JTextField f) {
 			final String t = f.getText().trim();
@@ -242,8 +260,16 @@ public class SetupPanel extends JFrame {
 	private final JTextField fps = new JTextField("60", 8);
 
 	private final JButton startButton = new JButton("Start → Intensity");
+	private final JButton editButton = new JButton("Edit config…");
 	private final JButton multiButton = new JButton("New multi-volume…");
 	private final JButton combineButton = new JButton("Combine configs…");
+
+	/**
+	 * The config being edited, or null for a new movie. Editing reuses it rather
+	 * than building a fresh one, so its key points and timing survive the trip
+	 * back through the authoring stages.
+	 */
+	private MovieConfig editing = null;
 
 	public SetupPanel() {
 		super("Movie Maker – Setup");
@@ -266,6 +292,8 @@ public class SetupPanel extends JFrame {
 		form.add(canvas);
 
 		startButton.addActionListener(e -> onStart());
+		editButton.setToolTipText("Load a saved movie-config.json and walk it back through the stages");
+		editButton.addActionListener(e -> onEdit());
 		multiButton.setToolTipText("Author several volumes together, side by side, from scratch");
 		multiButton.addActionListener(e -> new MultiAuthorFrame().setVisible(true));
 		combineButton.setToolTipText("Tile movie configs you have already authored into one side-by-side movie");
@@ -273,6 +301,7 @@ public class SetupPanel extends JFrame {
 
 		final JPanel south = new JPanel();
 		south.add(startButton);
+		south.add(editButton);
 		south.add(multiButton);
 		south.add(combineButton);
 
@@ -295,10 +324,35 @@ public class SetupPanel extends JFrame {
 	}
 
 	private MovieConfig readConfig() {
-		final MovieConfig cfg = new MovieConfig();
+		// keep editing the loaded config, so its key points and timing survive
+		final MovieConfig cfg = editing != null ? editing : new MovieConfig();
 		dataset.readInto(cfg);
 		cfg.fps = Integer.parseInt(fps.getText().trim());
 		return cfg;
+	}
+
+	private void onEdit() {
+		final JFileChooser chooser = new JFileChooser();
+		chooser.setFileFilter(new FileNameExtensionFilter("Movie config (*.json)", "json"));
+		if (!dataset.dataPathText().isEmpty())
+			chooser.setCurrentDirectory(new File(dataset.dataPathText()).getParentFile());
+		if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION)
+			return;
+
+		final File f = chooser.getSelectedFile();
+		try {
+			final MovieConfig cfg = MovieConfig.load(f);
+			editing = cfg;
+			dataset.loadFrom(cfg);
+			fps.setText(Integer.toString(cfg.fps));
+			setTitle("Movie Maker – Setup (editing " + f.getName() + ": "
+					+ cfg.keyPoints.size() + " key point(s))");
+			startButton.setText("Start → Intensity");
+		} catch (final Exception ex) {
+			ex.printStackTrace();
+			JOptionPane.showMessageDialog(this, "Failed to load " + f + ":\n" + ex.getMessage(),
+					"Error", JOptionPane.ERROR_MESSAGE);
+		}
 	}
 
 	private void onStart() {

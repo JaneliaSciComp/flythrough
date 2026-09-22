@@ -93,6 +93,13 @@ public class MovieConfig {
 	public int returnFrames = 0;
 	public int returnAccel = 0;
 
+	/**
+	 * The file this config was loaded from, so an edited config is written back
+	 * where it came from rather than to the canonical
+	 * {@code <moviePath>/movie-config.json}. Transient: never serialized.
+	 */
+	public transient File sourceFile;
+
 	public List<KeyPoint> keyPoints = new ArrayList<>();
 	/**
 	 * segments[k] = motion INTO keyPoints[k] (frames + acceleration). The list is
@@ -105,6 +112,11 @@ public class MovieConfig {
 	 * static pause at the start is set by {@link #holdFirstFrames} instead.
 	 */
 	public List<Segment> segments = new ArrayList<>();
+
+	/** Where this config is saved: the file it was loaded from, else the canonical path. */
+	public File configFile() {
+		return sourceFile != null ? sourceFile : new File(moviePath, "movie-config.json");
+	}
 
 	public Normalization normalizationEnum() {
 		try {
@@ -149,6 +161,7 @@ public class MovieConfig {
 				c.keyPoints = new ArrayList<>();
 			if (c.segments == null)
 				c.segments = new ArrayList<>();
+			c.sourceFile = file;
 			return c;
 		}
 	}
@@ -224,5 +237,53 @@ public class MovieConfig {
 
 	private static int clampAccel(final int accel) {
 		return Math.max(0, Math.min(5, accel));
+	}
+
+	/** Self-check: {@code java -ea -cp … org.janelia.flythrough.MovieConfig} */
+	public static void main(final String... args) throws IOException {
+
+		final MovieConfig c = new MovieConfig();
+		c.dataPath = "/data/vol.ome.zarr";
+		c.moviePath = "/movies/one";
+		c.histogramMin = 250;
+		c.histogramMax = 2000;
+		c.screenWidth = 800;
+		c.screenHeight = 600;
+		c.keyPoints.add(new KeyPoint());
+		c.keyPoints.add(new KeyPoint());
+		c.segments.add(new Segment(99, 4));
+		c.segments.add(new Segment(60, 2));
+
+		final File f = File.createTempFile("movie-config", ".json");
+		f.deleteOnExit();
+		c.save(f);
+
+		// sourceFile must not reach the file, or a copied config would write itself
+		// back to wherever the original lived
+		final String json = new String(java.nio.file.Files.readAllBytes(f.toPath()));
+		assert !json.contains("sourceFile") : "sourceFile was serialized";
+
+		final MovieConfig r = load(f);
+		assert f.equals(r.sourceFile) : "load did not record the source file";
+		assert r.dataPath.equals(c.dataPath) && r.moviePath.equals(c.moviePath) : "paths lost";
+		assert r.histogramMin == 250 && r.histogramMax == 2000 : "clip range lost";
+		assert r.screenWidth == 800 && r.screenHeight == 600 : "canvas lost";
+		assert r.keyPoints.size() == 2 && r.segments.size() == 2 : "key points lost";
+		assert r.segments.get(1).frames == 60 && r.segments.get(1).accel == 2 : "timing lost";
+
+		// segments[0] is the start of the movie and has no incoming motion
+		r.syncSegments();
+		assert r.segments.get(0).frames == 0 && r.segments.get(0).accel == 0 : "segments[0] not pinned";
+
+		// one segment per key point, whichever way the lists are out of step
+		r.keyPoints.add(new KeyPoint());
+		r.syncSegments();
+		assert r.segments.size() == 3 : "segments not grown";
+		r.keyPoints.remove(2);
+		r.keyPoints.remove(1);
+		r.syncSegments();
+		assert r.segments.size() == 1 : "segments not trimmed";
+
+		System.out.println("MovieConfig self-check OK");
 	}
 }

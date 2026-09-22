@@ -85,6 +85,14 @@ public final class DatasetDefaults {
 		}
 	}
 
+	/**
+	 * True if the clip range is still the full 16-bit span, i.e. nobody has chosen
+	 * one. The same convention as a screen size of 0: untouched means auto.
+	 */
+	private static boolean untouchedClipRange(final MovieConfig cfg) {
+		return cfg.histogramMin == 0 && cfg.histogramMax == 65535;
+	}
+
 	/** Number of {@code <prefix>0, <prefix>1, …} scale levels under a group, capped at 8. */
 	public static int numScales(final N5Reader n5, final String group, final String prefix) {
 		int n = 0;
@@ -262,7 +270,9 @@ public final class DatasetDefaults {
 	 *
 	 * <p>Panels given an explicit size keep it; only the auto-sized ones are laid
 	 * out together, by {@link #canvasesFor}. Clip ranges stay per panel, since
-	 * each volume has its own intensities.</p>
+	 * each volume has its own intensities, and a range that has already been
+	 * chosen is left alone — that is what makes this safe to run when editing a
+	 * saved config.</p>
 	 */
 	public static void apply(final List<MovieConfig> cfgs, final boolean fixWidth, final boolean fixHeight)
 			throws IOException {
@@ -271,14 +281,19 @@ public final class DatasetDefaults {
 		final List<Double> aspects = new ArrayList<>();
 
 		for (final MovieConfig cfg : cfgs) {
+			final boolean wantSize = cfg.screenWidth <= 0 || cfg.screenHeight <= 0;
+			final boolean wantIntensity = untouchedClipRange(cfg);
+			if (!wantSize && !wantIntensity)
+				continue;
+
 			final Probe p = probe(cfg.dataPath, cfg.dataGroup, cfg.scalePrefix);
-			if (p.clipRange != null) {
+			if (wantIntensity && p.clipRange != null) {
 				cfg.histogramMin = p.clipRange[0];
 				cfg.histogramMax = p.clipRange[1];
 				System.out.println("Auto clip range for " + cfg.dataPath + ": ["
 						+ cfg.histogramMin + ", " + cfg.histogramMax + "]");
 			}
-			if (cfg.screenWidth <= 0 || cfg.screenHeight <= 0) {
+			if (wantSize) {
 				autoSized.add(cfg);
 				aspects.add(p.aspect());
 			}

@@ -351,7 +351,7 @@ public class VerifyFrame extends JFrame {
 	}
 
 	private File configFile() {
-		return new File(cfg.moviePath, "movie-config.json");
+		return cfg.configFile();
 	}
 
 	private void onSave() {

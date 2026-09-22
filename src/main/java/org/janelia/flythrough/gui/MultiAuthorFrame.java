@@ -43,6 +43,7 @@ import java.util.List;
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
 import javax.swing.JCheckBox;
+import javax.swing.JFileChooser;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JFrame;
@@ -54,6 +55,7 @@ import javax.swing.JTabbedPane;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
+import javax.swing.filechooser.FileNameExtensionFilter;
 
 import org.janelia.flythrough.Flythrough;
 import org.janelia.flythrough.MovieConfig;
@@ -70,7 +72,8 @@ import bdv.util.BdvStackSource;
  * be made to match before any of them is committed to:</p>
  *
  * <ol>
- *   <li><b>Panels</b> — one dataset form per volume, each with its own canvas
+ *   <li><b>Panels</b> — one dataset form per volume, either new or loaded from
+ *       saved configs with <b>Load configs…</b>, each with its own canvas
  *       size, plus the output directory, FPS and the rows &times; columns grid,
  *       which are common to all. Each panel renders into its own {@code panel-N}
  *       subfolder of the shared directory, and the tiled movie into
@@ -91,6 +94,12 @@ public class MultiAuthorFrame extends JFrame {
 
 	private final JTabbedPane tabs = new JTabbedPane();
 	private final List<SetupPanel.DatasetForm> forms = new ArrayList<>();
+	/**
+	 * Parallel to {@link #forms}: the saved config a tab is editing, or null for a
+	 * new panel. An edited panel keeps its own output directory, key points and
+	 * timing instead of being treated as a fresh {@code panel-N}.
+	 */
+	private final List<MovieConfig> loaded = new ArrayList<>();
 
 	private final JTextField moviePath = new JTextField(40);
 	private final JTextField fps = new JTextField("60", 8);
@@ -100,6 +109,7 @@ public class MultiAuthorFrame extends JFrame {
 	private final JTextField cols = new JTextField("", 3);
 	private final JLabel gridLabel = new JLabel();
 
+	private final JButton loadPanels = new JButton("Load configs…");
 	private final JButton addPanel = new JButton("Add panel");
 	private final JButton removePanel = new JButton("Remove panel");
 	private final JButton startButton = new JButton("Open all → Intensity");
@@ -166,6 +176,8 @@ public class MultiAuthorFrame extends JFrame {
 		// pick one out of a stack of otherwise identical viewer windows
 		tabs.addChangeListener(e -> raisePanel(tabs.getSelectedIndex(), false));
 
+		loadPanels.setToolTipText("Edit an existing multi-volume movie: pick its panels' movie-config.json files");
+		loadPanels.addActionListener(e -> onLoadConfigs());
 		addPanel.addActionListener(e -> addPanelTab());
 		removePanel.addActionListener(e -> removePanelTab());
 		startButton.addActionListener(e -> onStart());
@@ -178,6 +190,7 @@ public class MultiAuthorFrame extends JFrame {
 		final JPanel tabButtons = new JPanel(new FlowLayout(FlowLayout.LEFT));
 		tabButtons.add(addPanel);
 		tabButtons.add(removePanel);
+		tabButtons.add(loadPanels);
 
 		final JPanel top = new JPanel(new BorderLayout());
 		top.add(tabs, BorderLayout.CENTER);
@@ -216,6 +229,7 @@ public class MultiAuthorFrame extends JFrame {
 	private void addPanelTab() {
 		final SetupPanel.DatasetForm form = new SetupPanel.DatasetForm(false);
 		forms.add(form);
+		loaded.add(null);
 		tabs.addTab("Panel " + forms.size(), form);
 		tabs.setSelectedIndex(forms.size() - 1);
 		removePanel.setEnabled(forms.size() > 1);
@@ -227,11 +241,73 @@ public class MultiAuthorFrame extends JFrame {
 		if (i < 0 || forms.size() <= 1)
 			return;
 		forms.remove(i);
+		loaded.remove(i);
 		tabs.remove(i);
 		for (int k = 0; k < forms.size(); ++k)
 			tabs.setTitleAt(k, "Panel " + (k + 1));
 		removePanel.setEnabled(forms.size() > 1);
 		updateGridLabel();
+	}
+
+	/** Replace the panels with the ones in a set of saved configs, for editing. */
+	private void onLoadConfigs() {
+		final JFileChooser chooser = new JFileChooser();
+		chooser.setMultiSelectionEnabled(true);
+		chooser.setFileFilter(new FileNameExtensionFilter("Movie config (*.json)", "json"));
+		if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION)
+			return;
+
+		final List<MovieConfig> picked = new ArrayList<>();
+		for (final File f : chooser.getSelectedFiles()) {
+			try {
+				picked.add(MovieConfig.load(f));
+			} catch (final Exception ex) {
+				ex.printStackTrace();
+				JOptionPane.showMessageDialog(this, "Failed to load " + f + ":\n" + ex.getMessage(),
+						"Error", JOptionPane.ERROR_MESSAGE);
+			}
+		}
+		if (picked.isEmpty())
+			return;
+
+		forms.clear();
+		loaded.clear();
+		tabs.removeAll();
+		for (final MovieConfig cfg : picked) {
+			final SetupPanel.DatasetForm form = new SetupPanel.DatasetForm(false);
+			form.loadFrom(cfg);
+			forms.add(form);
+			loaded.add(cfg);
+			tabs.addTab("Panel " + forms.size(), form);
+		}
+		removePanel.setEnabled(forms.size() > 1);
+		tabs.setSelectedIndex(0);
+
+		// the loaded panels keep their own output directories; the shared field only
+		// has to cover "combined" and any panel added from here on
+		final File root = commonParent(picked);
+		if (root != null && moviePath.getText().trim().isEmpty())
+			moviePath.setText(root.getAbsolutePath());
+		fps.setText(Integer.toString(picked.get(0).fps));
+		updateGridLabel();
+		status.setText("Editing " + picked.size() + " saved panel(s).");
+	}
+
+	/** The one directory all the panels sit in, or null if they are scattered. */
+	private static File commonParent(final List<MovieConfig> cfgs) {
+		File common = null;
+		for (final MovieConfig c : cfgs) {
+			if (c.moviePath == null || c.moviePath.trim().isEmpty())
+				return null;
+			final File p = new File(c.moviePath).getAbsoluteFile().getParentFile();
+			if (p == null)
+				return null;
+			if (common == null)
+				common = p;
+			else if (!common.equals(p))
+				return null;
+		}
+		return common;
 	}
 
 	/**
@@ -302,9 +378,12 @@ public class MultiAuthorFrame extends JFrame {
 					tabs.setSelectedIndex(i);
 					return;
 				}
-				final MovieConfig cfg = new MovieConfig();
+				// an edited panel keeps its own config — and so its key points, timing
+				// and output directory — and only takes the dataset fields from the form
+				final MovieConfig cfg = loaded.get(i) != null ? loaded.get(i) : new MovieConfig();
 				forms.get(i).readInto(cfg);
-				cfg.moviePath = panelDir(i).getAbsolutePath();
+				if (cfg.moviePath == null || cfg.moviePath.trim().isEmpty())
+					cfg.moviePath = panelDir(i).getAbsolutePath();
 				cfg.fps = Integer.parseInt(fps.getText().trim());
 				cfgs.add(cfg);
 			}
@@ -368,6 +447,7 @@ public class MultiAuthorFrame extends JFrame {
 	private void setPanelsEditable(final boolean editable) {
 		startButton.setEnabled(editable);
 		addPanel.setEnabled(editable);
+		loadPanels.setEnabled(editable);
 		removePanel.setEnabled(editable && forms.size() > 1);
 		for (final SetupPanel.DatasetForm f : forms)
 			f.setEnabled(editable);
@@ -531,7 +611,7 @@ public class MultiAuthorFrame extends JFrame {
 		new NavigatorFrame(cfgs.get(i), viewers.get(i),
 				"Panel " + (i + 1) + " of " + cfgs.size(),
 				() -> {
-					savedConfigs.add(new File(cfgs.get(i).moviePath, "movie-config.json"));
+					savedConfigs.add(cfgs.get(i).configFile());
 					++currentPanel;
 					nextPanel();
 				}).setVisible(true);

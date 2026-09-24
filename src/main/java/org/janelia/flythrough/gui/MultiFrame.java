@@ -31,6 +31,7 @@ import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.FlowLayout;
 import java.awt.Window;
+import java.awt.datatransfer.DataFlavor;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.util.ArrayList;
@@ -41,6 +42,7 @@ import javax.swing.BoxLayout;
 import javax.swing.DefaultListModel;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
+import javax.swing.JComponent;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -53,6 +55,7 @@ import javax.swing.JTextField;
 import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
+import javax.swing.TransferHandler;
 import javax.swing.filechooser.FileNameExtensionFilter;
 
 import org.janelia.flythrough.Flythrough;
@@ -168,6 +171,8 @@ public class MultiFrame extends JFrame {
 		north.setBorder(BorderFactory.createTitledBorder("Panels (left to right)"));
 		north.add(new JScrollPane(list), BorderLayout.CENTER);
 		north.add(listButtons, BorderLayout.SOUTH);
+		installConfigDrop(list);
+		installConfigDrop(north);
 
 		preview.setOpaque(true);
 		preview.setBackground(Color.DARK_GRAY);
@@ -241,6 +246,32 @@ public class MultiFrame extends JFrame {
 		for (final File f : chooser.getSelectedFiles())
 			load(f);
 		refreshList();
+	}
+
+	/** Accept movie-config.json files dropped from the desktop onto {@code target}. */
+	private void installConfigDrop(final JComponent target) {
+		target.setTransferHandler(new TransferHandler() {
+			private static final long serialVersionUID = 1L;
+
+			@Override
+			public boolean canImport(final TransferSupport s) {
+				return s.isDataFlavorSupported(DataFlavor.javaFileListFlavor);
+			}
+
+			@Override
+			public boolean importData(final TransferSupport s) {
+				try {
+					final List<?> dropped = (List<?>) s.getTransferable().getTransferData(DataFlavor.javaFileListFlavor);
+					for (final Object o : dropped)
+						load((File) o);
+					refreshList();
+					return true;
+				} catch (final Exception ex) {
+					ex.printStackTrace();
+					return false;
+				}
+			}
+		});
 	}
 
 	private void onRemove() {

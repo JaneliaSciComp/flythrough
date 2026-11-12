@@ -56,6 +56,69 @@ import net.imglib2.realtransform.AffineTransform3D;
  */
 public class MovieConfig {
 
+	/**
+	 * A caption shown over the top of the frame for a span of the movie — a
+	 * dataset name, a stage label. Spans are given in key points, not frames, so
+	 * they survive retiming.
+	 */
+	public static class Label {
+		/** The text. Blank draws nothing. */
+		public String text = "";
+		/** First key point the caption is shown from, inclusive. 0 is the start of the movie. */
+		public int fromKeyPoint = 0;
+		/** Key point the caption is shown until, exclusive. -1 runs to the end of the movie. */
+		public int toKeyPoint = -1;
+		/**
+		 * Cap on the font size in pixels. 0 sizes it from the frame height; either way
+		 * it shrinks further if the text would not fit across the frame.
+		 */
+		public int fontSize = 0;
+
+		public Label() {}
+
+		public Label(final String text, final int fromKeyPoint, final int toKeyPoint) {
+			this.text = text;
+			this.fromKeyPoint = fromKeyPoint;
+			this.toKeyPoint = toKeyPoint;
+		}
+	}
+
+	/**
+	 * One channel of a multi-channel volume, composited additively in its colour.
+	 * Uses the top-level CLAHE slope, invert and orientation.
+	 */
+	public static class Channel {
+		/** Index along the channel axis (OME-Zarr {@code c}). */
+		public int index = 0;
+		/** Display colour as {@code #rrggbb}. */
+		public String color = "#ffffff";
+		public String normalization = Normalization.CLAHE.name();
+		public int histogramMin = 0;
+		public int histogramMax = 65535;
+
+		public Channel() {}
+
+		public Channel(final int index, final String color, final Normalization normalization, final int histogramMin, final int histogramMax) {
+			this.index = index;
+			this.color = color;
+			this.normalization = normalization.name();
+			this.histogramMin = histogramMin;
+			this.histogramMax = histogramMax;
+		}
+
+		public Normalization normalizationEnum() {
+			try {
+				return Normalization.valueOf(normalization);
+			} catch (final Exception e) {
+				return Normalization.CLAHE;
+			}
+		}
+
+		public int rgb() {
+			return Integer.parseInt(color.replace("#", ""), 16);
+		}
+	}
+
 	/** Motion into a key point: number of frames and acceleration type (0-5). */
 	public static class Segment {
 		public int frames;
@@ -103,6 +166,17 @@ public class MovieConfig {
 	public int screenHeight = 750;
 	public int fps = 60;
 
+	/**
+	 * Frames rendered concurrently. 0 picks a value from the core count.
+	 *
+	 * <p>Worth tuning: with CLAHE the cost is dominated by lazily computing image
+	 * blocks, so the useful setting depends on how much of that is CPU and how
+	 * much is waiting on storage. Raise it when the data sits on a slow or remote
+	 * mount, lower it if memory is tight — each concurrent frame holds its own
+	 * render buffer.</p>
+	 */
+	public int renderThreads = 0;
+
 	// --- timeline ---
 	public int holdFirstFrames = 0;
 	public boolean returnToFirst = false;
@@ -121,12 +195,24 @@ public class MovieConfig {
 	 * voxels straight to screen positions, so it absorbs the source orientation —
 	 * changing {@link #reflectAcrossX} and friends alone leaves captured views
 	 * looking exactly as before. Remembering what they were captured under is what
-	 * lets {@link #applyOrientationToKeyPoints()} turn them to match. Not
-	 * serialized: a saved config is self-consistent by construction.
+	 * lets {@link #applyOrientationToKeyPoints()} turn them to match. Saved, so a
+	 * hand edit of the orientation fields in the JSON still turns the views on
+	 * load; a file without it is taken to be self-consistent.
 	 */
-	private transient boolean capturedReflectAcrossX;
-	private transient boolean capturedReflectAcrossY;
-	private transient double capturedRotationDegrees;
+	private Orientation keyPointOrientation;
+
+	/** The orientation fields, as a value. */
+	public static class Orientation {
+		public boolean reflectAcrossX;
+		public boolean reflectAcrossY;
+		public double rotationDegrees;
+	}
+
+	/**
+	 * Channels to composite. Empty shows channel 0 in white with the top-level
+	 * normalization and clip range.
+	 */
+	public List<Channel> channels = new ArrayList<>();
 
 	public List<KeyPoint> keyPoints = new ArrayList<>();
 	/**
@@ -141,18 +227,23 @@ public class MovieConfig {
 	 */
 	public List<Segment> segments = new ArrayList<>();
 
+	/** Captions drawn over the top of the frame; see {@link Label}. Later entries win where they overlap. */
+	public List<Label> labels = new ArrayList<>();
+
 	/** Record the current orientation as the one the key points belong to. */
 	public void markOrientationCaptured() {
-		capturedReflectAcrossX = reflectAcrossX;
-		capturedReflectAcrossY = reflectAcrossY;
-		capturedRotationDegrees = rotationDegrees;
+		keyPointOrientation = new Orientation();
+		keyPointOrientation.reflectAcrossX = reflectAcrossX;
+		keyPointOrientation.reflectAcrossY = reflectAcrossY;
+		keyPointOrientation.rotationDegrees = rotationDegrees;
 	}
 
 	/** True if the orientation has moved since the key points were captured. */
 	public boolean orientationChanged() {
-		return capturedReflectAcrossX != reflectAcrossX
-				|| capturedReflectAcrossY != reflectAcrossY
-				|| capturedRotationDegrees != rotationDegrees;
+		return keyPointOrientation == null
+				|| keyPointOrientation.reflectAcrossX != reflectAcrossX
+				|| keyPointOrientation.reflectAcrossY != reflectAcrossY
+				|| keyPointOrientation.rotationDegrees != rotationDegrees;
 	}
 
 	/**
@@ -166,12 +257,12 @@ public class MovieConfig {
 	 * @return the number of key points turned
 	 */
 	public int applyOrientationToKeyPoints() {
-		if (!orientationChanged() || keyPoints.isEmpty()) {
+		if (keyPointOrientation == null || !orientationChanged() || keyPoints.isEmpty()) {
 			markOrientationCaptured();
 			return 0;
 		}
 		final AffineTransform3D delta = ViewTransforms.orientationDelta(
-				capturedReflectAcrossX, capturedReflectAcrossY, capturedRotationDegrees,
+				keyPointOrientation.reflectAcrossX, keyPointOrientation.reflectAcrossY, keyPointOrientation.rotationDegrees,
 				reflectAcrossX, reflectAcrossY, rotationDegrees);
 		for (int i = 0; i < keyPoints.size(); ++i) {
 			final AffineTransform3D t = keyPoints.get(i).toTransform();
@@ -193,6 +284,49 @@ public class MovieConfig {
 		} catch (final Exception e) {
 			return Normalization.CLAHE;
 		}
+	}
+
+	/**
+	 * The rendered frame index at which {@code keyPoints[k]} is on screen.
+	 *
+	 * <p>Frame 0 is the start of the movie, where key point 0 sits for
+	 * {@link #holdFirstFrames} frames; each later key point arrives after its own
+	 * incoming segment. This is what lets a caption be given in key points and
+	 * still land on the right frames after the timing is changed.</p>
+	 */
+	public int frameAtKeyPoint(final int k) {
+		if (k <= 0)
+			return 0;
+		int frame = Math.max(0, holdFirstFrames);
+		for (int j = 1; j <= k && j < segments.size(); ++j)
+			frame += Math.max(0, segments.get(j).frames);
+		return frame;
+	}
+
+	/** The caption in force at {@code keyPoints[k]}, or null. For previews and thumbnails. */
+	public String captionAtKeyPoint(final int k) {
+		String caption = null;
+		for (final Label label : labels) {
+			if (label.text == null || label.text.trim().isEmpty())
+				continue;
+			final int to = label.toKeyPoint < 0 ? Integer.MAX_VALUE : label.toKeyPoint;
+			if (k >= label.fromKeyPoint && k < to)
+				caption = label.text;
+		}
+		return caption;
+	}
+
+	/** The font-size cap of the caption in force at {@code keyPoints[k]}, or 0 for auto. */
+	public int captionFontSizeAtKeyPoint(final int k) {
+		int size = 0;
+		for (final Label label : labels) {
+			if (label.text == null || label.text.trim().isEmpty())
+				continue;
+			final int to = label.toKeyPoint < 0 ? Integer.MAX_VALUE : label.toKeyPoint;
+			if (k >= label.fromKeyPoint && k < to)
+				size = label.fontSize;
+		}
+		return size;
 	}
 
 	/** Ensure there is exactly one segment per key point (segments[0] a placeholder). */
@@ -322,8 +456,11 @@ public class MovieConfig {
 				c.keyPoints = new ArrayList<>();
 			if (c.segments == null)
 				c.segments = new ArrayList<>();
+			if (c.labels == null)
+				c.labels = new ArrayList<>();
 			c.sourceFile = file;
-			c.markOrientationCaptured();
+			// turns the key points if the orientation was hand-edited since they were saved
+			c.applyOrientationToKeyPoints();
 			return c;
 		}
 	}
@@ -337,6 +474,10 @@ public class MovieConfig {
 		public int[] frames;
 		public int[] accel;
 		public int firstTransformIndex = 1;
+		/** Caption per rendered frame, null where there is none. Indexed like the PNG sequence. */
+		public String[] captions;
+		/** Font-size cap per rendered frame, 0 for auto. */
+		public int[] captionFontSizes;
 
 		public int totalFrames() {
 			int sum = 0;
@@ -394,7 +535,26 @@ public class MovieConfig {
 		tl.frames = f.stream().mapToInt(Integer::intValue).toArray();
 		tl.accel = a.stream().mapToInt(Integer::intValue).toArray();
 		tl.firstTransformIndex = 1;
+		tl.captions = new String[tl.totalFrames()];
+		tl.captionFontSizes = new int[tl.captions.length];
+		paintCaptions(tl);
 		return tl;
+	}
+
+	/** Lay each label's key-point span onto the frames it covers. */
+	private void paintCaptions(final Timeline tl) {
+		for (final Label label : labels) {
+			if (label.text == null || label.text.trim().isEmpty())
+				continue;
+			final int from = Math.max(0, Math.min(tl.captions.length, frameAtKeyPoint(label.fromKeyPoint)));
+			final int to = label.toKeyPoint < 0
+					? tl.captions.length
+					: Math.max(from, Math.min(tl.captions.length, frameAtKeyPoint(label.toKeyPoint)));
+			for (int i = from; i < to; ++i) {
+				tl.captions[i] = label.text;
+				tl.captionFontSizes[i] = label.fontSize;
+			}
+		}
 	}
 
 	private static int clampAccel(final int accel) {
@@ -415,6 +575,7 @@ public class MovieConfig {
 		c.keyPoints.add(new KeyPoint());
 		c.segments.add(new Segment(99, 4));
 		c.segments.add(new Segment(60, 2));
+		c.channels.add(new Channel(2, "#ff00ff", Normalization.NONE, 10, 125));
 
 		final File f = File.createTempFile("movie-config", ".json");
 		f.deleteOnExit();
@@ -432,6 +593,8 @@ public class MovieConfig {
 		assert r.screenWidth == 800 && r.screenHeight == 600 : "canvas lost";
 		assert r.keyPoints.size() == 2 && r.segments.size() == 2 : "key points lost";
 		assert r.segments.get(1).frames == 60 && r.segments.get(1).accel == 2 : "timing lost";
+		assert r.channels.size() == 1 && r.channels.get(0).index == 2 && r.channels.get(0).rgb() == 0xff00ff
+				&& r.channels.get(0).histogramMax == 125 : "channels lost";
 
 		// segments[0] is the start of the movie and has no incoming motion
 		r.syncSegments();
@@ -508,6 +671,69 @@ public class MovieConfig {
 		final MovieConfig empty = new MovieConfig();
 		empty.reflectAcrossY = true;
 		assert empty.applyOrientationToKeyPoints() == 0 && !empty.orientationChanged() : "empty config";
+
+		// hand-editing the rotation in a saved file has to turn the views on load
+		final File saved = new File(root, "orientation.json");
+		o.save(saved);
+		final String savedJson = new String(java.nio.file.Files.readAllBytes(saved.toPath()));
+		java.nio.file.Files.write(saved.toPath(), savedJson.replace("\"rotationDegrees\": 90.0,", "\"rotationDegrees\": 180.0,").getBytes());
+		final MovieConfig edited = load(saved);
+		assert edited.rotationDegrees == 180 : "the hand edit did not stick";
+		edited.keyPoints.get(0).toTransform().apply(new double[]{10, 0, 0}, at);
+		assert Math.abs(at[0] + 10) < 1e-9 && Math.abs(at[1]) < 1e-9
+				: "hand-edited rotation was not applied on load, got (" + at[0] + ", " + at[1] + ")";
+
+		// captions are given in key points and resolved to frames, so retiming moves
+		// them with the movie instead of leaving them on stale frame numbers
+		final MovieConfig cap = new MovieConfig();
+		for (int i = 0; i < 4; ++i)
+			cap.keyPoints.add(new KeyPoint());
+		cap.segments.add(new Segment(0, 0));
+		cap.segments.add(new Segment(100, 0));
+		cap.segments.add(new Segment(50, 0));
+		cap.segments.add(new Segment(30, 0));
+		cap.holdFirstFrames = 10;
+
+		assert cap.frameAtKeyPoint(0) == 0 : "key point 0 is the start of the movie";
+		assert cap.frameAtKeyPoint(1) == 110 : "hold + segment 1, got " + cap.frameAtKeyPoint(1);
+		assert cap.frameAtKeyPoint(2) == 160 : "through segment 2, got " + cap.frameAtKeyPoint(2);
+		assert cap.frameAtKeyPoint(3) == 190 : "through segment 3, got " + cap.frameAtKeyPoint(3);
+
+		// "from the start until key point 2" covers frames 0..159
+		cap.labels.add(new Label("Dataset A", 0, 2));
+		Timeline ct = cap.buildTimeline();
+		assert ct.captions.length == 190 : "caption track length " + ct.captions.length;
+		assert "Dataset A".equals(ct.captions[0]) : "caption missing at the first frame";
+		assert "Dataset A".equals(ct.captions[159]) : "caption missing at the last frame of the span";
+		assert ct.captions[160] == null : "caption ran past key point 2";
+		assert "Dataset A".equals(cap.captionAtKeyPoint(0)) && cap.captionAtKeyPoint(2) == null : "key point lookup";
+
+		// retiming moves the span with it, rather than stranding it on old frames
+		cap.segments.get(1).frames = 200;
+		ct = cap.buildTimeline();
+		assert "Dataset A".equals(ct.captions[259]) && ct.captions[260] == null : "span did not follow the retime";
+
+		// -1 runs to the end, including the return leg
+		cap.labels.clear();
+		cap.labels.add(new Label("All the way", 1, -1));
+		cap.returnToFirst = true;
+		cap.returnFrames = 20;
+		ct = cap.buildTimeline();
+		assert ct.captions[ct.captions.length - 1] != null : "-1 should run to the last frame";
+		assert ct.captions[209] == null : "should not start before key point 1";
+
+		// blank text draws nothing, and later labels win where they overlap.
+		// layout here: hold 10, then key points at frames 210 / 260 / 290, 310 total
+		cap.labels.clear();
+		cap.labels.add(new Label("   ", 0, -1));
+		cap.labels.add(new Label("First", 0, 2));
+		cap.labels.add(new Label("Second", 1, 2));
+		ct = cap.buildTimeline();
+		assert "First".equals(ct.captions[0]) : "blank label should not paint over the first";
+		assert "First".equals(ct.captions[209]) : "first label should hold up to key point 1";
+		assert "Second".equals(ct.captions[210]) : "later label should win from where it starts";
+		assert "Second".equals(ct.captions[259]) : "later label should win the whole overlap";
+		assert ct.captions[260] == null : "both labels end at key point 2";
 
 		System.out.println("MovieConfig self-check OK");
 	}

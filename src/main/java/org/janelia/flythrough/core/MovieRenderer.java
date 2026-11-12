@@ -27,23 +27,37 @@
  */
 package org.janelia.flythrough.core;
 
+import java.awt.Color;
+import java.awt.Font;
+import java.awt.FontMetrics;
 import java.awt.Graphics2D;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.imageio.ImageIO;
 
 import bdv.cache.CacheControl;
+import bdv.viewer.BasicViewerState;
 import bdv.viewer.ViewerPanel;
 import bdv.viewer.ViewerState;
 import bdv.viewer.animate.SimilarityTransformAnimator;
-import bdv.viewer.overlay.MultiBoxOverlayRenderer;
 import bdv.viewer.overlay.ScaleBarOverlayRenderer;
 import bdv.viewer.render.MultiResolutionRenderer;
 import bdv.viewer.render.PainterThread;
 import bdv.viewer.render.RenderTarget;
 import bdv.viewer.render.awt.BufferedImageRenderResult;
+import org.janelia.flythrough.MovieConfig;
+import org.janelia.flythrough.MovieConfig.Timeline;
+
 import ij.process.ColorProcessor;
 import net.imglib2.realtransform.AffineTransform3D;
 
@@ -54,7 +68,11 @@ import net.imglib2.realtransform.AffineTransform3D;
  * {@code accel}/{@code Target} helpers from {@code VNCMovie}. Between each pair
  * of keyframes it interpolates a {@link SimilarityTransformAnimator} with an
  * acceleration curve, paints each frame with a {@link MultiResolutionRenderer}
- * into a {@link Target}, draws the scale bar + box overlays, and writes a PNG.</p>
+ * into a {@link Target}, draws the scale bar, and writes a PNG.</p>
+ *
+ * <p>BigDataViewer's multi-box overlay (the volume-extent box in the corner) is
+ * deliberately not drawn: it is a navigation aid, so it stays in the interactive
+ * viewer but has no place in the rendered movie, its thumbnails, or previews.</p>
  */
 public final class MovieRenderer {
 
@@ -95,6 +113,55 @@ public final class MovieRenderer {
 		public int getHeight() {
 			return height;
 		}
+	}
+
+	/** Fraction of the frame height the caption baseline sits below the top edge. */
+	private static final float CAPTION_TOP_FRACTION = 0.045f;
+
+	/** Auto font size, as a fraction of the frame height. */
+	private static final float CAPTION_HEIGHT_FRACTION = 0.035f;
+
+	/** Widest the caption may run, as a fraction of the frame width. */
+	private static final float CAPTION_MAX_WIDTH_FRACTION = 0.92f;
+
+	/**
+	 * Draw a caption centred across the top of the frame.
+	 *
+	 * <p>The size is taken from the frame height, then shrunk until the text fits
+	 * across the frame — a tall narrow panel (a side-by-side column) would
+	 * otherwise run a dataset name off both edges. {@code maxFontSize} caps it;
+	 * 0 means auto.</p>
+	 *
+	 * <p>Drawn white over a black offset copy, so it stays legible over both the
+	 * dark background and bright data.</p>
+	 */
+	public static void drawCaption(
+			final Graphics2D g2,
+			final String text,
+			final int width,
+			final int height,
+			final int maxFontSize) {
+
+		if (text == null || text.trim().isEmpty())
+			return;
+
+		g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+
+		int size = maxFontSize > 0 ? maxFontSize : Math.round(height * CAPTION_HEIGHT_FRACTION);
+		size = Math.max(8, size);
+		final int limit = Math.round(width * CAPTION_MAX_WIDTH_FRACTION);
+		FontMetrics fm = g2.getFontMetrics(new Font(Font.SANS_SERIF, Font.PLAIN, size));
+		while (size > 8 && fm.stringWidth(text) > limit)
+			fm = g2.getFontMetrics(new Font(Font.SANS_SERIF, Font.PLAIN, --size));
+
+		g2.setFont(fm.getFont());
+		final int x = (width - fm.stringWidth(text)) / 2;
+		final int y = Math.round(height * CAPTION_TOP_FRACTION) + fm.getAscent();
+
+		g2.setColor(Color.BLACK);
+		g2.drawString(text, x + 1, y + 1);
+		g2.setColor(Color.WHITE);
+		g2.drawString(text, x, y);
 	}
 
 	/** Cosine shape of linear [0,1]. */
@@ -144,46 +211,45 @@ public final class MovieRenderer {
 	}
 
 	/**
-	 * Render the whole movie as a PNG sequence into {@code dir}.
+	 * Render the whole movie as a PNG sequence into {@code <moviePath>/images}.
 	 *
-	 * @param transforms keyframe feed transforms (canvas-centre translation removed)
-	 * @param frames per-segment frame counts; {@code frames[k]} = motion into transforms[k]
-	 * @param accel per-segment acceleration types
-	 * @param firstTransformIndex index of the first keyframe to render motion into (usually 1)
+	 * <p>Frames are rendered concurrently: each worker owns its own render target,
+	 * renderer and <em>private copy</em> of the viewer state, so they never touch
+	 * the live {@link ViewerPanel}. That matters twice over — mutating the live
+	 * state makes the panel repaint the same frame a second time on its own
+	 * painter thread, and a shared state could not be driven to two transforms at
+	 * once. The image blocks themselves are shared through the source's cache, so
+	 * the expensive part (CLAHE on first touch) is computed once and reused.</p>
 	 */
 	public static void recordMovie(
 			final ViewerPanel viewer,
-			final int width,
-			final int height,
-			final AffineTransform3D[] transforms,
-			final int[] frames,
-			final int[] accel,
-			final int firstTransformIndex,
-			final String dir) throws IOException {
+			final MovieConfig cfg,
+			final Timeline tl) throws IOException {
+
+		final int width = cfg.screenWidth;
+		final int height = cfg.screenHeight;
 
 		// write the PNG frames into an "images" subfolder so they stay separate
 		// from movie-config.json (which lives at the top of the movie dir)
-		final File imagesDir = new File(dir, "images");
+		final File imagesDir = new File(cfg.moviePath, "images");
 		imagesDir.mkdirs();
 
-		final ViewerState renderState = viewer.state();
-		final ScaleBarOverlayRenderer scalebar = new ScaleBarOverlayRenderer();
-		final MultiBoxOverlayRenderer box = new MultiBoxOverlayRenderer(width, height);
 		final AffineTransform3D recentre = recentre(width, height);
-
-		final Target target = new Target(width, height);
-		final MultiResolutionRenderer renderer = newRenderer(target);
 
 		// keyframes are stored as source->screen; convert to world->screen for THIS
 		// viewer's source placement so framing matches the interactive capture.
-		final AffineTransform3D[] world = toWorldTransforms(viewer, transforms);
+		final AffineTransform3D[] world = toWorldTransforms(viewer, tl.transforms);
 
 		/* count frame index up to firstTransformIndex */
-		int i = 0;
-		for (int k = 0; k < firstTransformIndex; ++k)
-			i += frames[k];
+		int start = 0;
+		for (int k = 0; k < tl.firstTransformIndex; ++k)
+			start += tl.frames[k];
 
-		for (int k = firstTransformIndex; k < transforms.length; ++k) {
+		// Work out every frame's transform up front, on one thread: the animator is
+		// stateful, and this is microseconds of work next to rendering.
+		final AffineTransform3D[] perFrame = new AffineTransform3D[start + tl.totalFrames()];
+		int i = start;
+		for (int k = tl.firstTransformIndex; k < tl.transforms.length; ++k) {
 			final SimilarityTransformAnimator animator = new SimilarityTransformAnimator(
 					world[k - 1],
 					world[k],
@@ -191,15 +257,99 @@ public final class MovieRenderer {
 					height / 2.0,
 					0);
 
-			for (int d = 0; d < frames[k]; ++d) {
-				final AffineTransform3D tkd = animator.get(accel((double) d / (double) frames[k], accel[k]));
+			for (int d = 0; d < tl.frames[k]; ++d) {
+				final AffineTransform3D tkd = animator.get(accel((double) d / (double) tl.frames[k], tl.accel[k]));
 				tkd.preConcatenate(recentre.inverse());
 				tkd.preConcatenate(recentre);
-				final BufferedImage bi = paint(renderer, target, renderState, viewer, tkd, scalebar, box, width, height);
-
-				ImageIO.write(bi, "png", new File(imagesDir, String.format("img-%04d.png", i++)));
-				System.out.println(new File(imagesDir, String.format("img-%04d.png", i)));
+				perFrame[i++] = tkd;
 			}
+		}
+
+		final int firstFrame = start;
+		final int total = perFrame.length - firstFrame;
+
+		final int cores = Runtime.getRuntime().availableProcessors();
+		final int workers = Math.max(1, Math.min(
+				cfg.renderThreads > 0 ? cfg.renderThreads : Math.max(1, cores / 4), total));
+		// split the cores between the workers rather than giving each the full count,
+		// which would oversubscribe by the number of frames in flight
+		final int threadsPerFrame = Math.max(1, cores / workers);
+		System.out.println("Rendering " + total + " frames, "
+				+ workers + " at a time (" + threadsPerFrame + " threads each)");
+
+		final ThreadLocal<Worker> worker = ThreadLocal.withInitial(
+				() -> new Worker(viewer, width, height, threadsPerFrame));
+		final ExecutorService pool = Executors.newFixedThreadPool(workers);
+		final AtomicInteger done = new AtomicInteger();
+		final List<Future<?>> futures = new ArrayList<>();
+
+		try {
+			for (int f = firstFrame; f < perFrame.length; ++f) {
+				final int frame = f;
+				futures.add(pool.submit(() -> {
+					final Worker w = worker.get();
+					final BufferedImage bi = w.paint(perFrame[frame], width, height);
+
+					if (tl.captions != null && frame < tl.captions.length) {
+						final Graphics2D cg = bi.createGraphics();
+						drawCaption(cg, tl.captions[frame], width, height,
+								tl.captionFontSizes != null && frame < tl.captionFontSizes.length
+										? tl.captionFontSizes[frame] : 0);
+						cg.dispose();
+					}
+
+					ImageIO.write(bi, "png", new File(imagesDir, String.format("img-%04d.png", frame)));
+					final int n = done.incrementAndGet();
+					if (n % 25 == 0 || n == total)
+						System.out.println("  " + n + " / " + total + " frames");
+					return null;
+				}));
+			}
+			for (final Future<?> future : futures)
+				future.get();
+		} catch (final InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new IOException("render interrupted", e);
+		} catch (final ExecutionException e) {
+			throw new IOException("frame render failed: " + e.getCause(), e.getCause());
+		} finally {
+			pool.shutdownNow();
+		}
+	}
+
+	/**
+	 * Everything one rendering thread needs of its own. The source — and so the
+	 * cache of computed blocks — is shared; only the per-frame scratch is not.
+	 */
+	private static final class Worker {
+
+		private final Target target;
+		private final MultiResolutionRenderer renderer;
+		private final ScaleBarOverlayRenderer scalebar = new ScaleBarOverlayRenderer();
+		private final ViewerState state;
+
+		Worker(final ViewerPanel viewer, final int width, final int height, final int threads) {
+			this.target = new Target(width, height);
+			this.renderer = newRenderer(target, threads);
+			// a private copy: driving the live panel's state would repaint the window
+			this.state = new BasicViewerState(viewer.state());
+		}
+
+		BufferedImage paint(final AffineTransform3D tkd, final int width, final int height) {
+			state.setViewerTransform(tkd);
+			renderer.requestRepaint();
+			renderer.paint(state);
+
+			final BufferedImage bi = target.renderResult.getBufferedImage();
+			final ColorProcessor ip = new ColorProcessor(bi);
+			final Graphics2D g2 = bi.createGraphics();
+			g2.drawImage(ip.createImage(), 0, 0, null);
+
+			g2.setClip(0, 0, width, height);
+			scalebar.setViewerState(state);
+			scalebar.paint(g2);
+			g2.dispose();
+			return bi;
 		}
 	}
 
@@ -217,13 +367,20 @@ public final class MovieRenderer {
 			final int height,
 			final AffineTransform3D keyTransform) {
 
-		final ViewerState renderState = viewer.state();
-		final ScaleBarOverlayRenderer scalebar = new ScaleBarOverlayRenderer();
-		final MultiBoxOverlayRenderer box = new MultiBoxOverlayRenderer(width, height);
-		final AffineTransform3D recentre = recentre(width, height);
+		return renderSingleFrame(viewer, width, height, keyTransform, null, 0);
+	}
 
-		final Target target = new Target(width, height);
-		final MultiResolutionRenderer renderer = newRenderer(target);
+	/** As above, with the caption that is in force at this key point drawn on. */
+	public static BufferedImage renderSingleFrame(
+			final ViewerPanel viewer,
+			final int width,
+			final int height,
+			final AffineTransform3D keyTransform,
+			final String caption,
+			final int captionFontSize) {
+
+		final AffineTransform3D recentre = recentre(width, height);
+		final Worker worker = new Worker(viewer, width, height, Runtime.getRuntime().availableProcessors());
 
 		// keyframe is source->screen; convert to world->screen for this viewer's source
 		final AffineTransform3D world = toWorld(viewer, keyTransform);
@@ -233,7 +390,11 @@ public final class MovieRenderer {
 		tkd.preConcatenate(recentre.inverse());
 		tkd.preConcatenate(recentre);
 
-		return paint(renderer, target, renderState, viewer, tkd, scalebar, box, width, height);
+		final BufferedImage bi = worker.paint(tkd, width, height);
+		final Graphics2D cg = bi.createGraphics();
+		drawCaption(cg, caption, width, height, captionFontSize);
+		cg.dispose();
+		return bi;
 	}
 
 	/** Read the level-0 source transform of the viewer's first source (identity if unavailable). */
@@ -260,45 +421,15 @@ public final class MovieRenderer {
 		return out;
 	}
 
-	private static MultiResolutionRenderer newRenderer(final Target target) {
+	private static MultiResolutionRenderer newRenderer(final Target target, final int threads) {
 		return new MultiResolutionRenderer(
 				target,
 				new PainterThread(null),
 				new double[]{1.0},
 				0L,
-				32,
+				threads,
 				null,
 				false,
 				new CacheControl.Dummy());
-	}
-
-	private static BufferedImage paint(
-			final MultiResolutionRenderer renderer,
-			final Target target,
-			final ViewerState renderState,
-			final ViewerPanel viewer,
-			final AffineTransform3D tkd,
-			final ScaleBarOverlayRenderer scalebar,
-			final MultiBoxOverlayRenderer box,
-			final int width,
-			final int height) {
-
-		viewer.state().setViewerTransform(tkd);
-		renderState.setViewerTransform(tkd);
-		renderer.requestRepaint();
-		renderer.paint(renderState);
-
-		final BufferedImage bi = target.renderResult.getBufferedImage();
-		final ColorProcessor ip = new ColorProcessor(bi);
-		final Graphics2D g2 = bi.createGraphics();
-		g2.drawImage(ip.createImage(), 0, 0, null);
-
-		g2.setClip(0, 0, width, height);
-		scalebar.setViewerState(renderState);
-		scalebar.paint(g2);
-		box.setViewerState(renderState);
-		box.paint(g2);
-
-		return bi;
 	}
 }

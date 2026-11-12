@@ -70,18 +70,30 @@ public final class MipmapSourceFactory {
 	 *        load synchronously on demand at any position (a non-volatile viewer has no
 	 *        queue, so volatile cells would stay unloaded/black after navigation).
 	 */
-	@SuppressWarnings({"unchecked", "rawtypes"})
 	public static RandomAccessibleIntervalMipmapSource<UnsignedByteType> create(
 			final MovieConfig cfg,
 			final boolean volatileAccess) throws IOException {
+		return create(cfg, volatileAccess, 0, cfg.normalizationEnum(), cfg.histogramMin, cfg.histogramMax);
+	}
+
+	/**
+	 * One channel of the volume, with its own normalization and clip range.
+	 *
+	 * @param channel index along the channel axis; ignored for 3D data
+	 */
+	@SuppressWarnings({"unchecked", "rawtypes"})
+	public static RandomAccessibleIntervalMipmapSource<UnsignedByteType> create(
+			final MovieConfig cfg,
+			final boolean volatileAccess,
+			final int channel,
+			final Normalization normalization,
+			final int clipMin,
+			final int clipMax) throws IOException {
 
 		final String n5Path = cfg.dataPath;
 		final String n5Group = cfg.dataGroup;
 		final String scalePrefix = cfg.scalePrefix;
-		final Normalization normalization = cfg.normalizationEnum();
 		final boolean invert = cfg.invert;
-		final int clipMin = cfg.histogramMin;
-		final int clipMax = cfg.histogramMax;
 		final float claheSlope = cfg.claheSlope;
 
 		final java.util.Set<AccessFlags> accessFlags =
@@ -110,9 +122,14 @@ public final class MipmapSourceFactory {
 			RandomAccessibleInterval imgRawND = volatileAccess
 					? N5Utils.openVolatile(n5, n5Group + "/" + scalePrefix + scaleIndex)
 					: N5Utils.open(n5, n5Group + "/" + scalePrefix + scaleIndex);
-			// n5-zarr presents OME-Zarr as (X,Y,Z,C,T) in imglib2 order; strip trailing singleton dims to get 3D
-			while (imgRawND.numDimensions() > 3)
+			// n5-zarr presents OME-Zarr as (X,Y,Z,C,T) in imglib2 order: first time point, then the channel
+			while (imgRawND.numDimensions() > 4)
 				imgRawND = Views.hyperSlice(imgRawND, imgRawND.numDimensions() - 1, 0);
+			if (imgRawND.numDimensions() == 4) {
+				if (channel < imgRawND.min(3) || channel > imgRawND.max(3))
+					throw new IOException("Channel " + channel + " out of range: the data has " + imgRawND.dimension(3) + " channel(s)");
+				imgRawND = Views.hyperSlice(imgRawND, 3, channel);
+			}
 			final RandomAccessibleInterval imgRaw = imgRawND;
 			RandomAccessibleInterval<UnsignedByteType> img;
 
@@ -208,7 +225,7 @@ public final class MipmapSourceFactory {
 				scales,
 				voxelDimensions,
 				ViewTransforms.orientation(cfg.reflectAcrossX, cfg.reflectAcrossY, cfg.rotationDegrees, centre),
-				"movie");
+				"ch" + channel);
 	}
 
 	private static void clipToUnsignedByte(final int min, final int max, final UnsignedShortType in, final UnsignedByteType out) {

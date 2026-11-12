@@ -416,7 +416,8 @@ public class MultiFrame extends JFrame {
 					final int k = Math.min(index, c.keyPoints.size() - 1);
 					panels.add(MovieRenderer.renderSingleFrame(
 							viewers.get(i).getBdvHandle().getViewerPanel(),
-							c.screenWidth, c.screenHeight, c.keyPoints.get(k).toTransform()));
+							c.screenWidth, c.screenHeight, c.keyPoints.get(k).toTransform(),
+							c.captionAtKeyPoint(k), c.captionFontSizeAtKeyPoint(k)));
 				}
 				return MultiMovie.tile(panels, columns);
 			}

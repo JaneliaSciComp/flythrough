@@ -57,6 +57,7 @@ import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JSpinner;
+import javax.swing.JTextField;
 import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
@@ -112,6 +113,10 @@ public class VerifyFrame extends JFrame {
 	private final JSpinner returnFrames = new JSpinner(new SpinnerNumberModel(120, 0, 100000, 10));
 	private final JComboBox<String> returnAccel = new JComboBox<>(MovieRenderer.ACCEL_NAMES);
 
+	// captions
+	private final JPanel labelsPanel = new JPanel();
+	private final JButton addLabel = new JButton("Add caption");
+
 	private final JButton saveButton = new JButton("Save config");
 	private final JButton renderButton = new JButton("Render movie now");
 	/** Multi-volume only: save and hand back to the coordinator; null = single movie. */
@@ -138,6 +143,7 @@ public class VerifyFrame extends JFrame {
 
 		buildUi();
 		loadTimingFromConfig();
+		rebuildLabels();
 		rebuildRows();
 		pack();
 		setSize(Math.max(getWidth(), 520), Math.min(900, thumbHeight * Math.min(rows.size(), 4) + 260));
@@ -153,6 +159,19 @@ public class VerifyFrame extends JFrame {
 		holdEditor.add(holdEnabled);
 		holdEditor.add(new JLabel("frames:"));
 		holdEditor.add(holdFrames);
+
+		labelsPanel.setLayout(new BoxLayout(labelsPanel, BoxLayout.Y_AXIS));
+		addLabel.addActionListener(e -> {
+			cfg.labels.add(new MovieConfig.Label("", 0, Math.min(2, rows.size())));
+			rebuildLabels();
+		});
+		final JPanel labelsBox = new JPanel(new BorderLayout());
+		labelsBox.setBorder(BorderFactory.createTitledBorder(
+				"Captions (centred across the top; shown from one key point up to, but not including, another)"));
+		labelsBox.add(labelsPanel, BorderLayout.CENTER);
+		final JPanel labelButtons = new JPanel(new FlowLayout(FlowLayout.LEFT));
+		labelButtons.add(addLabel);
+		labelsBox.add(labelButtons, BorderLayout.SOUTH);
 
 		final JPanel returnEditor = new JPanel(new FlowLayout(FlowLayout.LEFT));
 		returnEditor.setBorder(BorderFactory.createTitledBorder("End"));
@@ -182,6 +201,7 @@ public class VerifyFrame extends JFrame {
 		// return editor + action buttons stacked at the bottom
 		final JPanel southStack = new JPanel();
 		southStack.setLayout(new BoxLayout(southStack, BoxLayout.Y_AXIS));
+		southStack.add(labelsBox);
 		southStack.add(returnEditor);
 		southStack.add(south);
 
@@ -189,6 +209,52 @@ public class VerifyFrame extends JFrame {
 		getContentPane().add(holdEditor, BorderLayout.NORTH);
 		getContentPane().add(listScroll, BorderLayout.CENTER);
 		getContentPane().add(southStack, BorderLayout.SOUTH);
+	}
+
+	/** One editor row per caption: text, the key-point span, and a remove button. */
+	private void rebuildLabels() {
+		labelsPanel.removeAll();
+		for (int i = 0; i < cfg.labels.size(); ++i) {
+			final MovieConfig.Label label = cfg.labels.get(i);
+			final JPanel line = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
+
+			final JTextField text = new JTextField(label.text, 22);
+			SetupPanel.onEdit(text, () -> label.text = text.getText());
+			line.add(new JLabel("text:"));
+			line.add(text);
+
+			// -1 on the "to" spinner means "run to the end of the movie"
+			final JSpinner from = new JSpinner(new SpinnerNumberModel(
+					Math.max(0, Math.min(label.fromKeyPoint, Math.max(0, rows.size() - 1))), 0, 10000, 1));
+			from.addChangeListener(e -> label.fromKeyPoint = (Integer) from.getValue());
+			final JSpinner to = new JSpinner(new SpinnerNumberModel(
+					Math.max(-1, label.toKeyPoint), -1, 10000, 1));
+			to.setToolTipText("Exclusive: the caption stops when this key point is reached. -1 = to the end.");
+			to.addChangeListener(e -> label.toKeyPoint = (Integer) to.getValue());
+			line.add(new JLabel("from #"));
+			line.add(from);
+			line.add(new JLabel("until #"));
+			line.add(to);
+
+			final JSpinner size = new JSpinner(new SpinnerNumberModel(Math.max(0, label.fontSize), 0, 400, 2));
+			size.setToolTipText("Maximum font size in pixels; 0 sizes it from the frame height.");
+			size.addChangeListener(e -> label.fontSize = (Integer) size.getValue());
+			line.add(new JLabel("size:"));
+			line.add(size);
+
+			final int index = i;
+			final JButton remove = new JButton("✕");
+			remove.setToolTipText("Remove this caption");
+			remove.addActionListener(e -> {
+				cfg.labels.remove(index);
+				rebuildLabels();
+			});
+			line.add(remove);
+
+			labelsPanel.add(line);
+		}
+		labelsPanel.revalidate();
+		labelsPanel.repaint();
 	}
 
 	// ---- row panels ----
@@ -447,10 +513,12 @@ public class VerifyFrame extends JFrame {
 					final ViewerPanel vp = thumbBdv.getBdvHandle().getViewerPanel();
 					Thread.sleep(500);
 
-					for (final Row r : rows) {
+					for (int i = 0; i < rows.size(); ++i) {
+						final Row r = rows.get(i);
 						try {
 							final BufferedImage full = MovieRenderer.renderSingleFrame(
-									vp, cfg.screenWidth, cfg.screenHeight, r.kp.toTransform());
+									vp, cfg.screenWidth, cfg.screenHeight, r.kp.toTransform(),
+									cfg.captionAtKeyPoint(i), cfg.captionFontSizeAtKeyPoint(i));
 							r.thumb = scale(full, thumbWidth, thumbHeight);
 						} catch (final Exception ex) {
 							ex.printStackTrace();

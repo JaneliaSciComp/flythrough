@@ -29,6 +29,8 @@ package org.janelia.flythrough.core;
 
 import java.awt.Window;
 import java.io.IOException;
+import java.util.Collections;
+import java.util.List;
 
 import javax.swing.SwingUtilities;
 
@@ -56,23 +58,31 @@ public final class MovieViewer {
 
 	public static BdvStackSource<?> show(final MovieConfig cfg, final boolean interactive) throws IOException {
 
-		final RandomAccessibleIntervalMipmapSource<UnsignedByteType> source =
-				MipmapSourceFactory.create(cfg, interactive);
+		// no channel list: channel 0 in white, from the top-level settings
+		final List<MovieConfig.Channel> channels = cfg.channels.isEmpty()
+				? Collections.singletonList(new MovieConfig.Channel(0, "#ffffff", cfg.normalizationEnum(), cfg.histogramMin, cfg.histogramMax))
+				: cfg.channels;
 
 		final int threads = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
+		final SharedQueue queue = interactive ? new SharedQueue(threads) : null;
 
-		final BdvStackSource<?> bdv;
-		if (interactive) {
-			final SharedQueue queue = new SharedQueue(threads);
-			bdv = BdvFunctions.show((Source) source.asVolatile(queue), BdvOptions.options().numRenderingThreads(threads));
-		} else {
-			bdv = BdvFunctions.show(source, BdvOptions.options().numRenderingThreads(threads));
+		// the first source added fixes the viewer's world; the key points are
+		// anchored to it (see ViewTransforms.sourceTransform), and every channel shares it
+		BdvStackSource<?> bdv = null;
+		for (final MovieConfig.Channel ch : channels) {
+			final RandomAccessibleIntervalMipmapSource<UnsignedByteType> source = MipmapSourceFactory.create(
+					cfg, interactive, ch.index, ch.normalizationEnum(), ch.histogramMin, ch.histogramMax);
+			final BdvOptions options = BdvOptions.options().numRenderingThreads(threads);
+			if (bdv != null)
+				options.addTo(bdv);
+			bdv = interactive
+					? BdvFunctions.show((Source) source.asVolatile(queue), options)
+					: BdvFunctions.show(source, options);
+			bdv.setColor(new ARGBType(ch.rgb() | 0xff000000));
+			bdv.setDisplayRange(0, 255);
 		}
 
-		bdv.setColor(new ARGBType(ARGBType.rgba(255, 255, 255, 255)));
 		bdv.getBdvHandle().getViewerPanel().setInterpolation(Interpolation.NLINEAR);
-		bdv.setDisplayRange(0, 255);
-
 		applyCanvasSize(bdv, cfg.screenWidth, cfg.screenHeight);
 
 		return bdv;

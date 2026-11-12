@@ -176,15 +176,7 @@ public class Flythrough implements Callable<Void> {
 			final Timeline tl = cfg.buildTimeline();
 			System.out.println("Rendering " + tl.totalFrames() + " frames to " + cfg.moviePath);
 
-			MovieRenderer.recordMovie(
-					bdv.getBdvHandle().getViewerPanel(),
-					cfg.screenWidth,
-					cfg.screenHeight,
-					tl.transforms,
-					tl.frames,
-					tl.accel,
-					tl.firstTransformIndex,
-					cfg.moviePath);
+			MovieRenderer.recordMovie(bdv.getBdvHandle().getViewerPanel(), cfg, tl);
 		} finally {
 			// multi-volume renders call this once per panel: don't leak a viewer each time
 			SwingUtilities.invokeLater(() -> bdv.getBdvHandle().close());

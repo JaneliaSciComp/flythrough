@@ -197,6 +197,33 @@ Each config renders to its own `images/` folder as usual; the tiled frames go to
 is as long as the longest. `--rows` and `--columns` are both required, and the
 layout is checked before any rendering starts.
 
+## Captions
+
+Text drawn centred across the top of the frame, for a span of the movie — a
+dataset name, a stage label. Add them on the **Verify** page (**Add caption**),
+or by hand in the config:
+
+```json
+"labels": [
+  { "text": "Wild type", "fromKeyPoint": 0, "toKeyPoint": 2, "fontSize": 0 }
+]
+```
+
+- `fromKeyPoint` is inclusive, `toKeyPoint` is **exclusive** — the caption stops
+  when that key point is reached. `"toKeyPoint": -1` runs to the end of the
+  movie, including the return leg.
+- Spans are given in **key points, not frames**, so retiming a segment or adding
+  a hold moves the caption with the movie instead of stranding it.
+- `fontSize` caps the size in pixels; `0` sizes it from the frame height. Either
+  way it shrinks further if the text would not fit across the frame, which
+  matters for the narrow columns of a side-by-side movie.
+- Where captions overlap, the later entry in the list wins.
+
+Captions are drawn per panel, into that panel's own frames, so a multi-volume
+movie labels each dataset in its own column and the tiling needs no extra
+configuration. They show in the verify thumbnails and in the multi-volume
+**Preview**, so you can check the fit before rendering.
+
 ## Orientation
 
 **Reflect across x axis**, **reflect across y axis** and **Rotation** (degrees
@@ -215,7 +242,10 @@ already has key points therefore has to turn those key points too, and editing
 one does: each captured view is rotated about the centre of its frame, so
 whatever was centred stays centred and the image turns around it — the same
 result as having authored the movie in the new orientation. Existing key points
-are never invalidated.
+are never invalidated. The config records the orientation its key points were
+captured under in `keyPointOrientation`, so editing `reflectAcrossX`,
+`reflectAcrossY` or `rotationDegrees` by hand in the JSON works too: the key
+points are turned when the file is loaded. Leave `keyPointOrientation` alone.
 
 An auto-sized canvas follows the rotation too: rotating a landscape volume by
 90° gives a portrait canvas.
@@ -287,6 +317,9 @@ control:
   ],
   "segments": [
     { "frames": 0, "accel": 0 }
+  ],
+  "labels": [
+    { "text": "Wild type", "fromKeyPoint": 0, "toKeyPoint": 2, "fontSize": 0 }
   ]
 }
 ```
@@ -314,6 +347,21 @@ control:
   level-to-level ratios and key points are stored in voxel coordinates, so changing it
   never invalidates a captured movie.
 
+- `channels` composites several channels of a multi-channel OME-Zarr additively,
+  each in its own colour with its own normalization and clip range. The CLAHE
+  slope, `invert` and orientation stay top-level and apply to every channel.
+  Leave it out (or empty) for channel 0 in white with the top-level
+  `normalization` / `histogramMin` / `histogramMax`. The GUI does not edit it yet,
+  so set it here:
+
+  ```json
+  "channels": [
+    { "index": 0, "color": "#ffcc99", "normalization": "CLAHE", "histogramMin": 100, "histogramMax": 1000 },
+    { "index": 1, "color": "#00ffff", "normalization": "NONE",  "histogramMin": 10,  "histogramMax": 450 },
+    { "index": 2, "color": "#ff00ff", "normalization": "NONE",  "histogramMin": 10,  "histogramMax": 125 }
+  ]
+  ```
+
 Per-level scale / anisotropy is read automatically from the dataset's OME-NGFF
 `multiscales` metadata — there is no anisotropy parameter. The spatial `unit` from
 that metadata drives the scale bar: metric units (OME-NGFF spells them out,
@@ -324,7 +372,11 @@ voxel size divided by `expansionFactor`.
 
 ## Scope
 
-- Single channel (grayscale) to start.
+- Rendered frames carry the scale bar only. BigDataViewer's multi-box overlay
+  (the volume-extent box in the corner) is a navigation aid: it stays in the
+  interactive viewer but is not drawn into the movie, its thumbnails, or the
+  multi-volume preview.
+- Multi-channel compositing is config-only (see `channels`); the GUI edits a single channel.
 - PNG frame-sequence output (no built-in video encoding).
 - Multi-volume panels share no timing — match their frame counts by hand if you
   don't want the short ones to freeze.

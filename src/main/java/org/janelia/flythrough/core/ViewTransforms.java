@@ -76,6 +76,15 @@ public final class ViewTransforms {
 		 */
 		public Map<Integer, int[]> channelRanges;
 
+		/**
+		 * Frames to pause on this key point before moving on. Key point 0 uses
+		 * {@code holdFirstFrames} instead.
+		 */
+		public int holdFrames;
+
+		/** Labels and arrows drawn over the frame while the movie holds here; null for none. */
+		public List<Annotation> annotations;
+
 		public KeyPoint() {}
 
 		/** This key point's range override for {@code channel}, or null if it has none (or a bad one). */

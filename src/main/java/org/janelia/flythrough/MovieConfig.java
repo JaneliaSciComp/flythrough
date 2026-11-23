@@ -41,6 +41,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.stream.Stream;
 
+import org.janelia.flythrough.core.Annotation;
 import org.janelia.flythrough.core.Normalization;
 import org.janelia.flythrough.core.ViewTransforms;
 import org.janelia.flythrough.core.ViewTransforms.KeyPoint;
@@ -298,10 +299,20 @@ public class MovieConfig {
 	public int frameAtKeyPoint(final int k) {
 		if (k <= 0)
 			return 0;
-		int frame = Math.max(0, holdFirstFrames);
-		for (int j = 1; j <= k && j < segments.size(); ++j)
+		int frame = holdAt(0);
+		for (int j = 1; j <= k && j < segments.size(); ++j) {
 			frame += Math.max(0, segments.get(j).frames);
+			if (j < k)
+				frame += holdAt(j);
+		}
 		return frame;
+	}
+
+	/** Frames the movie pauses on {@code keyPoints[k]}: {@link #holdFirstFrames} for the first, {@link KeyPoint#holdFrames} after. */
+	public int holdAt(final int k) {
+		if (k == 0)
+			return Math.max(0, holdFirstFrames);
+		return k < keyPoints.size() ? Math.max(0, keyPoints.get(k).holdFrames) : 0;
 	}
 
 	/**
@@ -536,6 +547,8 @@ public class MovieConfig {
 		public String[] captions;
 		/** Font-size cap per rendered frame, 0 for auto. */
 		public int[] captionFontSizes;
+		/** Key-point annotations per rendered frame, null where there are none; see {@link KeyPoint#annotations}. */
+		public List<Annotation>[] annotations;
 		/**
 		 * Channel weights at each entry of {@link #transforms}, from
 		 * {@link MovieConfig#channelWeights}. The renderer eases between neighbours,
@@ -591,12 +604,23 @@ public class MovieConfig {
 
 		// motion through the remaining key points
 		for (int k = 1; k < keyPoints.size(); ++k) {
-			t.add(keyPoints.get(k).toTransform());
+			final AffineTransform3D kt = keyPoints.get(k).toTransform();
+			final float[] kw = channelWeights(keyPoints.get(k));
+			final float[] kr = channelRanges(keyPoints.get(k));
+			t.add(kt);
 			final Segment s = segments.get(k);
 			f.add(Math.max(0, s.frames));
 			a.add(clampAccel(s.accel));
-			w.add(channelWeights(keyPoints.get(k)));
-			r.add(channelRanges(keyPoints.get(k)));
+			w.add(kw);
+			r.add(kr);
+			// a still entry: the same view again, reached over the hold
+			if (holdAt(k) > 0) {
+				t.add(kt.copy());
+				f.add(holdAt(k));
+				a.add(0);
+				w.add(kw);
+				r.add(kr);
+			}
 		}
 
 		// optional return to the first key point
@@ -618,6 +642,7 @@ public class MovieConfig {
 		tl.captions = new String[tl.totalFrames()];
 		tl.captionFontSizes = new int[tl.captions.length];
 		paintCaptions(tl);
+		paintAnnotations(tl);
 		return tl;
 	}
 
@@ -634,6 +659,21 @@ public class MovieConfig {
 				tl.captions[i] = label.text;
 				tl.captionFontSizes[i] = label.fontSize;
 			}
+		}
+	}
+
+	/** Lay each key point's annotations onto the frames of its hold. */
+	@SuppressWarnings("unchecked")
+	private void paintAnnotations(final Timeline tl) {
+		tl.annotations = new List[tl.captions.length];
+		for (int k = 0; k < keyPoints.size(); ++k) {
+			final List<Annotation> a = keyPoints.get(k).annotations;
+			if (a == null || a.isEmpty())
+				continue;
+			final int from = Math.min(tl.annotations.length, frameAtKeyPoint(k));
+			final int to = Math.min(tl.annotations.length, from + holdAt(k));
+			for (int i = from; i < to; ++i)
+				tl.annotations[i] = a;
 		}
 	}
 
@@ -814,6 +854,24 @@ public class MovieConfig {
 		assert "Second".equals(ct.captions[210]) : "later label should win from where it starts";
 		assert "Second".equals(ct.captions[259]) : "later label should win the whole overlap";
 		assert ct.captions[260] == null : "both labels end at key point 2";
+
+		// a hold on key point 1 pauses there, shows its annotations for exactly the
+		// pause, and pushes everything after it (captions included) back by its length
+		cap.labels.clear();
+		cap.labels.add(new Label("Later", 2, 3));
+		cap.keyPoints.get(1).holdFrames = 40;
+		cap.keyPoints.get(1).annotations = new ArrayList<>();
+		cap.keyPoints.get(1).annotations.add(new Annotation("Here", 10, 10, null));
+		assert cap.frameAtKeyPoint(1) == 210 && cap.frameAtKeyPoint(2) == 300 : "hold should delay key point 2, got " + cap.frameAtKeyPoint(2);
+		ct = cap.buildTimeline();
+		assert ct.totalFrames() == 350 : "hold adds its frames, got " + ct.totalFrames();
+		assert ct.annotations[209] == null && ct.annotations[210] != null && ct.annotations[249] != null && ct.annotations[250] == null
+				: "annotations should cover the 40-frame hold from key point 1";
+		assert "Later".equals(ct.captions[300]) && ct.captions[299] == null : "caption should follow the hold";
+		final int hk = 1 + 2; // anchor, start hold, K1, then K1's hold
+		assert java.util.Arrays.equals(ct.transforms[hk].getRowPackedCopy(), ct.transforms[hk - 1].getRowPackedCopy()) && ct.frames[hk] == 40 : "hold is a still entry after its key point";
+		cap.keyPoints.get(1).holdFrames = 0;
+		cap.keyPoints.get(1).annotations = null;
 
 		// per-key-point channel visibility: weights follow the timeline layout
 		// [anchor, hold, K1, K2, return], keyed by channel index, not list position

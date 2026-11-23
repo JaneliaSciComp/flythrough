@@ -303,6 +303,11 @@ public final class MovieRenderer {
 					final Worker w = worker.get();
 					final BufferedImage bi = w.paint(perFrame[frame], perFrameWeights[frame], perFrameRanges[frame], width, height);
 
+					if (tl.annotations != null && frame < tl.annotations.length && tl.annotations[frame] != null) {
+						final Graphics2D ag = bi.createGraphics();
+						Annotation.drawAll(ag, tl.annotations[frame], width, height);
+						ag.dispose();
+					}
 					if (tl.captions != null && frame < tl.captions.length) {
 						final Graphics2D cg = bi.createGraphics();
 						drawCaption(cg, tl.captions[frame], width, height,

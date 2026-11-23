@@ -65,6 +65,7 @@ import javax.swing.SwingWorker;
 import org.janelia.flythrough.MovieConfig;
 import org.janelia.flythrough.MovieConfig.Segment;
 import org.janelia.flythrough.Flythrough;
+import org.janelia.flythrough.core.Annotation;
 import org.janelia.flythrough.core.MovieRenderer;
 import org.janelia.flythrough.core.MovieViewer;
 import org.janelia.flythrough.core.Notify;
@@ -328,6 +329,22 @@ public class VerifyFrame extends JFrame {
 			}
 			controls.add(timing);
 
+			final JPanel annotate = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
+			annotate.setAlignmentX(LEFT_ALIGNMENT);
+			if (position > 0) {
+				final JSpinner hold = new JSpinner(new SpinnerNumberModel(Math.max(0, row.kp.holdFrames), 0, 100000, 10));
+				hold.setToolTipText("Frames to pause here before moving on; annotations show during the pause");
+				hold.addChangeListener(e -> row.kp.holdFrames = (Integer) hold.getValue());
+				annotate.add(new JLabel("hold:"));
+				annotate.add(hold);
+			}
+			final int n = row.kp.annotations == null ? 0 : row.kp.annotations.size();
+			final JButton labels = new JButton(n == 0 ? "Annotate…" : "Annotate… (" + n + ")");
+			labels.setToolTipText("Lay out labels and arrows shown while the movie holds on this key point");
+			labels.addActionListener(e -> annotate(row, labels));
+			annotate.add(labels);
+			controls.add(annotate);
+
 			final List<MovieConfig.Channel> channels = cfg.displayChannels();
 			if (channels.size() > 1) {
 				final JPanel shown = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
@@ -530,19 +547,73 @@ public class VerifyFrame extends JFrame {
 		super.dispose();
 	}
 
+	/** A row's key point at full movie size, as the movie shows it on arrival (annotations optional). */
+	private BufferedImage renderKeyPoint(final ViewerPanel vp, final Row r, final boolean annotations) {
+		final int k = rows.indexOf(r);
+		final BufferedImage full = MovieRenderer.renderSingleFrame(
+				vp, cfg.screenWidth, cfg.screenHeight, r.kp.toTransform(),
+				cfg.captionAtKeyPoint(k), cfg.captionFontSizeAtKeyPoint(k), cfg.channelWeights(r.kp), cfg.channelRanges(r.kp));
+		if (annotations) {
+			final java.awt.Graphics2D g = full.createGraphics();
+			Annotation.drawAll(g, r.kp.annotations, cfg.screenWidth, cfg.screenHeight);
+			g.dispose();
+		}
+		return full;
+	}
+
+	/** Render the row's frame, then open the annotation editor on it. */
+	private void annotate(final Row r, final JButton button) {
+		final BdvStackSource<?> handle = thumbBdv;
+		if (handle == null) {
+			JOptionPane.showMessageDialog(this, "The key point previews are still loading; try again in a moment.");
+			return;
+		}
+		button.setEnabled(false);
+		button.setText("rendering…");
+		new SwingWorker<BufferedImage, Void>() {
+			@Override
+			protected BufferedImage doInBackground() {
+				return renderKeyPoint(handle.getBdvHandle().getViewerPanel(), r, false);
+			}
+
+			@Override
+			protected void done() {
+				final BufferedImage full;
+				try {
+					full = get();
+				} catch (final Exception ex) {
+					ex.printStackTrace();
+					rebuildRows();
+					return;
+				}
+				final int k = rows.indexOf(r);
+				final List<Annotation> edited = AnnotationEditor.edit(VerifyFrame.this, "Annotate key point #" + k, full, r.kp.annotations);
+				if (edited != null) {
+					r.kp.annotations = edited.isEmpty() ? null : edited;
+					// annotations only show during a hold, so give them one
+					if (!edited.isEmpty() && k > 0 && r.kp.holdFrames <= 0)
+						r.kp.holdFrames = 3 * Math.max(1, cfg.fps);
+					if (!edited.isEmpty() && k == 0 && !holdEnabled.isSelected()) {
+						holdEnabled.setSelected(true);
+						holdFrames.setValue(3 * Math.max(1, cfg.fps));
+					}
+				}
+				rerenderThumb(r);
+			}
+		}.execute();
+	}
+
 	/** Redraw one row's thumbnail, e.g. after a channel was switched on or off. */
 	private void rerenderThumb(final Row r) {
 		final BdvStackSource<?> handle = thumbBdv;
-		if (handle == null)
+		if (handle == null) {
+			rebuildRows();
 			return; // the first pass has not started yet and will draw it as it is now
+		}
 		new SwingWorker<Void, Void>() {
 			@Override
 			protected Void doInBackground() {
-				final int k = rows.indexOf(r);
-				r.thumb = scale(MovieRenderer.renderSingleFrame(
-						handle.getBdvHandle().getViewerPanel(), cfg.screenWidth, cfg.screenHeight, r.kp.toTransform(),
-						cfg.captionAtKeyPoint(k), cfg.captionFontSizeAtKeyPoint(k), cfg.channelWeights(r.kp), cfg.channelRanges(r.kp)),
-						thumbWidth, thumbHeight);
+				r.thumb = scale(renderKeyPoint(handle.getBdvHandle().getViewerPanel(), r, true), thumbWidth, thumbHeight);
 				return null;
 			}
 
@@ -584,10 +655,7 @@ public class VerifyFrame extends JFrame {
 				for (int i = 0; i < rows.size(); ++i) {
 					final Row r = rows.get(i);
 					try {
-						final BufferedImage full = MovieRenderer.renderSingleFrame(
-								vp, cfg.screenWidth, cfg.screenHeight, r.kp.toTransform(),
-								cfg.captionAtKeyPoint(i), cfg.captionFontSizeAtKeyPoint(i), cfg.channelWeights(r.kp), cfg.channelRanges(r.kp));
-						r.thumb = scale(full, thumbWidth, thumbHeight);
+						r.thumb = scale(renderKeyPoint(vp, r, true), thumbWidth, thumbHeight);
 					} catch (final Exception ex) {
 						ex.printStackTrace();
 					}

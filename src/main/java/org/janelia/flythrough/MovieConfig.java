@@ -85,13 +85,13 @@ public class MovieConfig {
 	}
 
 	/**
-	 * One channel of a multi-channel volume, composited additively in its colour.
+	 * One channel of a multi-channel volume, composited additively in its color.
 	 * Uses the top-level CLAHE slope, invert and orientation.
 	 */
 	public static class Channel {
 		/** Index along the channel axis (OME-Zarr {@code c}). */
 		public int index = 0;
-		/** Display colour as {@code #rrggbb}. */
+		/** Display color as {@code #rrggbb}. */
 		public String color = "#ffffff";
 		public String normalization = Normalization.CLAHE.name();
 		public int histogramMin = 0;
@@ -549,6 +549,16 @@ public class MovieConfig {
 		public int[] captionFontSizes;
 		/** Key-point annotations per rendered frame, null where there are none; see {@link KeyPoint#annotations}. */
 		public List<Annotation>[] annotations;
+		/** Opacity of the annotations' text and arrows per rendered frame: on only during the hold. */
+		public float[] labelOpacity;
+		/** Opacity of the darkening behind the text per rendered frame: eases in over the pan to the key point and out over the pan away. */
+		public float[] shadeOpacity;
+		/**
+		 * Per rendered frame, the frame whose view the annotations were laid out on
+		 * (their key point's), so the renderer can keep the darkening on the same
+		 * tissue while the camera is still moving; -1 where there are none.
+		 */
+		public int[] annotationAnchor;
 		/**
 		 * Channel weights at each entry of {@link #transforms}, from
 		 * {@link MovieConfig#channelWeights}. The renderer eases between neighbours,
@@ -662,19 +672,52 @@ public class MovieConfig {
 		}
 	}
 
-	/** Lay each key point's annotations onto the frames of its hold. */
+	/** Seconds over which the darkening behind annotations eases in while panning to their key point, and out (at the same pace) while panning away. */
+	public static final double SHADE_FADE_SECONDS = 4;
+
+	/**
+	 * Lay each key point's annotations onto the frames around its hold. The
+	 * darkening is meant to go unnoticed: it sits on the tissue (see
+	 * {@link Timeline#annotationAnchor}) and eases in over the last
+	 * {@link #SHADE_FADE_SECONDS} of the pan in, so tissue that enters the frame
+	 * already carries it, and eases out the same way over the pan away. The labels
+	 * switch on when the camera stops and off when the hold ends. A short segment
+	 * shortens its fade rather than reaching into the next key point.
+	 */
 	@SuppressWarnings("unchecked")
 	private void paintAnnotations(final Timeline tl) {
-		tl.annotations = new List[tl.captions.length];
+		final int n = tl.captions.length;
+		tl.annotations = new List[n];
+		tl.labelOpacity = new float[n];
+		tl.shadeOpacity = new float[n];
+		tl.annotationAnchor = new int[n];
+		java.util.Arrays.fill(tl.annotationAnchor, -1);
+		final int fade = (int) Math.round(SHADE_FADE_SECONDS * Math.max(1, fps));
 		for (int k = 0; k < keyPoints.size(); ++k) {
 			final List<Annotation> a = keyPoints.get(k).annotations;
 			if (a == null || a.isEmpty())
 				continue;
-			final int from = Math.min(tl.annotations.length, frameAtKeyPoint(k));
-			final int to = Math.min(tl.annotations.length, from + holdAt(k));
-			for (int i = from; i < to; ++i)
+			final int from = frameAtKeyPoint(k);
+			final int hold = holdAt(k);
+			final int end = from + hold;
+			final int fadeIn = k == 0 ? 0 : Math.min(fade, from - (frameAtKeyPoint(k - 1) + holdAt(k - 1)));
+			final int next = k + 1 < keyPoints.size() ? frameAtKeyPoint(k + 1) : n;
+			final int fadeOut = Math.max(0, Math.min(fade, next - end));
+			for (int i = Math.max(0, from - fadeIn); i < Math.min(n, end + fadeOut); ++i) {
 				tl.annotations[i] = a;
+				tl.annotationAnchor[i] = Math.min(from, n - 1);
+				tl.shadeOpacity[i] = i < from
+						? smooth((i - (from - fadeIn) + 1) / (float) (fadeIn + 1))
+						: i < end ? 1 : smooth((end + fadeOut - i) / (float) (fadeOut + 1));
+				if (i >= from && i < end)
+					tl.labelOpacity[i] = 1;
+			}
 		}
+	}
+
+	/** Smoothstep, so a fade eases in and out instead of starting and stopping abruptly. */
+	private static float smooth(final float t) {
+		return t * t * (3 - 2 * t);
 	}
 
 	private static int clampAccel(final int accel) {
@@ -855,8 +898,9 @@ public class MovieConfig {
 		assert "Second".equals(ct.captions[259]) : "later label should win the whole overlap";
 		assert ct.captions[260] == null : "both labels end at key point 2";
 
-		// a hold on key point 1 pauses there, shows its annotations for exactly the
-		// pause, and pushes everything after it (captions included) back by its length
+		// a hold on key point 1 pauses there, shows its annotations through the pause
+		// (fading in and out over the motion either side), and pushes everything
+		// after it (captions included) back by its length
 		cap.labels.clear();
 		cap.labels.add(new Label("Later", 2, 3));
 		cap.keyPoints.get(1).holdFrames = 40;
@@ -865,8 +909,17 @@ public class MovieConfig {
 		assert cap.frameAtKeyPoint(1) == 210 && cap.frameAtKeyPoint(2) == 300 : "hold should delay key point 2, got " + cap.frameAtKeyPoint(2);
 		ct = cap.buildTimeline();
 		assert ct.totalFrames() == 350 : "hold adds its frames, got " + ct.totalFrames();
-		assert ct.annotations[209] == null && ct.annotations[210] != null && ct.annotations[249] != null && ct.annotations[250] == null
-				: "annotations should cover the 40-frame hold from key point 1";
+		// 60 fps: a 4 s (240-frame) fade, but the pan in is only 200 frames and the pan out 50, so both shrink to fit
+		assert ct.annotations[9] == null && ct.annotations[10] != null : "darkening should start with the 200-frame pan in";
+		assert ct.shadeOpacity[10] < 0.01 && ct.shadeOpacity[110] > 0.3 && ct.shadeOpacity[110] < 0.7
+				&& ct.shadeOpacity[209] > 0.99 : "darkening should rise smoothly through the pan in";
+		assert ct.shadeOpacity[210] == 1 && ct.shadeOpacity[249] == 1 : "darkening at full strength through the hold";
+		assert ct.shadeOpacity[250] < 1 && ct.shadeOpacity[299] < 0.01 && ct.annotations[299] != null
+				&& ct.annotations[300] == null : "darkening should fit the 50-frame pan out and end at key point 2";
+		assert ct.labelOpacity[209] == 0 && ct.labelOpacity[210] == 1 && ct.labelOpacity[249] == 1 && ct.labelOpacity[250] == 0
+				: "labels switch on for exactly the hold";
+		assert ct.annotationAnchor[150] == 210 && ct.annotationAnchor[280] == 210 && ct.annotationAnchor[300] == -1
+				: "the darkening is laid out on key point 1's own frame";
 		assert "Later".equals(ct.captions[300]) && ct.captions[299] == null : "caption should follow the hold";
 		final int hk = 1 + 2; // anchor, start hold, K1, then K1's hold
 		assert java.util.Arrays.equals(ct.transforms[hk].getRowPackedCopy(), ct.transforms[hk - 1].getRowPackedCopy()) && ct.frames[hk] == 40 : "hold is a still entry after its key point";

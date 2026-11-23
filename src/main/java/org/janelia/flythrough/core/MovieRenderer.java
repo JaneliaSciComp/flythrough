@@ -305,7 +305,8 @@ public final class MovieRenderer {
 
 					if (tl.annotations != null && frame < tl.annotations.length && tl.annotations[frame] != null) {
 						final Graphics2D ag = bi.createGraphics();
-						Annotation.drawAll(ag, tl.annotations[frame], width, height);
+						Annotation.drawAll(ag, tl.annotations[frame], width, height,
+								tl.labelOpacity[frame], tl.shadeOpacity[frame], toLayout(perFrame, frame, tl.annotationAnchor[frame]));
 						ag.dispose();
 					}
 					if (tl.captions != null && frame < tl.captions.length) {
@@ -335,6 +336,18 @@ public final class MovieRenderer {
 		}
 	}
 
+	/**
+	 * This frame's pixels to the pixels of the anchor frame's view, in the plane
+	 * on screen: through world space, from one camera to the other. Null when the
+	 * anchor is missing or is this frame (nothing to map).
+	 */
+	private static java.awt.geom.AffineTransform toLayout(final AffineTransform3D[] perFrame, final int frame, final int anchor) {
+		if (anchor < 0 || anchor == frame || anchor >= perFrame.length || perFrame[anchor] == null)
+			return null;
+		final AffineTransform3D m = perFrame[anchor].copy().concatenate(perFrame[frame].inverse());
+		return new java.awt.geom.AffineTransform(m.get(0, 0), m.get(1, 0), m.get(0, 1), m.get(1, 1), m.get(0, 3), m.get(1, 3));
+	}
+
 	private static float[] lerp(final float[] a, final float[] b, final double t) {
 		final float[] w = new float[Math.min(a.length, b.length)];
 		for (int c = 0; c < w.length; ++c)
@@ -346,8 +359,8 @@ public final class MovieRenderer {
 	 * Everything one rendering thread needs of its own. The source — and so the
 	 * cache of computed blocks — is shared; only the per-frame scratch is not.
 	 *
-	 * <p>That includes the colour converters: a channel is faded by dimming its
-	 * colour, and the viewer's own converters are shared with the live window
+	 * <p>That includes the color converters: a channel is faded by dimming its
+	 * color, and the viewer's own converters are shared with the live window
 	 * and every other worker, so each worker draws through copies.</p>
 	 */
 	private static final class Worker {
@@ -356,7 +369,7 @@ public final class MovieRenderer {
 		private final MultiResolutionRenderer renderer;
 		private final ScaleBarOverlayRenderer scalebar = new ScaleBarOverlayRenderer();
 		private final ViewerState state;
-		/** The state's sources, in channel order, with this worker's converter and full colour for each (null where it cannot be faded). */
+		/** The state's sources, in channel order, with this worker's converter and full color for each (null where it cannot be faded). */
 		private final List<SourceAndConverter<?>> sources = new ArrayList<>();
 		private final List<ColorConverter> converters = new ArrayList<>();
 		private final List<ARGBType> colors = new ArrayList<>();
@@ -396,7 +409,7 @@ public final class MovieRenderer {
 		}
 
 		/**
-		 * Scale each channel's colour by its weight (null: full strength) and set its
+		 * Scale each channel's color by its weight (null: full strength) and set its
 		 * display range from {@code ranges} ({@code {lo0, hi0, …}}; null: leave the viewer's).
 		 */
 		private void weigh(final float[] weights, final float[] ranges) {

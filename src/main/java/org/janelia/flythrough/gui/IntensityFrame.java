@@ -57,7 +57,7 @@ import net.imglib2.realtransform.AffineTransform3D;
 
 /**
  * Stage 1b: tune the intensity range / normalization while previewing the data —
- * per channel, for a multi-channel dataset, each drawn in its own colour.
+ * per channel, for a multi-channel dataset, each drawn in its own color.
  * <b>Reload</b> rebuilds the viewer with the current values (the current view is
  * preserved); <b>OK</b> hands the viewer on to keyframe capture (Stage 2).
  */
@@ -269,7 +269,7 @@ public class IntensityFrame extends JFrame {
 			}
 		}
 
-		/** Colours handed to added channels, in turn. */
+		/** Colors handed to added channels, in turn. */
 		private static final String[] PALETTE = {"#00ff00", "#ff00ff", "#00ffff", "#ffff00", "#ff0000", "#0000ff"};
 
 		private void rebuildChannels() {
@@ -278,7 +278,7 @@ public class IntensityFrame extends JFrame {
 			g.insets = new Insets(1, 2, 1, 2);
 			g.anchor = GridBagConstraints.WEST;
 			g.gridy = 0;
-			final String[] headers = {"c", "colour", "normalization", "clip min", "clip max (16-bit)"};
+			final String[] headers = {"c", "color", "normalization", "clip min", "clip max (16-bit)"};
 			for (int x = 0; x < headers.length; ++x) {
 				g.gridx = x;
 				channelsPanel.add(new JLabel(headers[x]), g);
@@ -330,9 +330,9 @@ public class IntensityFrame extends JFrame {
 				index = new JSpinner(new SpinnerNumberModel(Math.max(0, ch.index), 0, 1000, 1));
 				index.setToolTipText("Index along the dataset's channel axis");
 				setColor(ch.color);
-				color.setToolTipText("Pick the colour this channel is drawn in");
+				color.setToolTipText("Pick the color this channel is drawn in");
 				color.addActionListener(e -> {
-					final java.awt.Color picked = JColorChooser.showDialog(IntensityForm.this, "Channel colour",
+					final java.awt.Color picked = JColorChooser.showDialog(IntensityForm.this, "Channel color",
 							new java.awt.Color(rgb()));
 					if (picked != null)
 						setColor(String.format("#%06x", picked.getRGB() & 0xffffff));

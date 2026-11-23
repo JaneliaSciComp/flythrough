@@ -47,8 +47,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 import javax.swing.AbstractAction;
+import javax.swing.Icon;
+import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.JColorChooser;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
@@ -81,6 +84,7 @@ public class AnnotationEditor extends JDialog {
 	private final JSpinner size = new JSpinner(new SpinnerNumberModel(0, 0, 400, 2));
 	private final JCheckBox bold = new JCheckBox("Bold");
 	private final JCheckBox arrow = new JCheckBox("Arrow");
+	private final JButton color = new JButton("Color…");
 	private final JButton delete = new JButton("Delete");
 	/** Set while the fields are being filled from the selection, so they don't write back. */
 	private boolean syncing;
@@ -114,6 +118,16 @@ public class AnnotationEditor extends JDialog {
 		size.addChangeListener(e -> edit(a -> a.fontSize = (Integer) size.getValue()));
 		bold.addActionListener(e -> edit(a -> a.bold = bold.isSelected()));
 		arrow.addActionListener(e -> edit(a -> a.arrow = arrow.isSelected() ? defaultArrow(a) : null));
+		color.setToolTipText("Text color (arrows stay white)");
+		color.addActionListener(e -> {
+			if (selected == null)
+				return;
+			final Color c = JColorChooser.showDialog(this, "Text color", selected.textColor());
+			if (c != null) {
+				edit(a -> a.color = String.format("#%06x", c.getRGB() & 0xffffff));
+				select(selected); // refresh the swatch
+			}
+		});
 
 		final JPanel tools = new JPanel(new FlowLayout(FlowLayout.LEFT));
 		tools.add(add);
@@ -122,6 +136,7 @@ public class AnnotationEditor extends JDialog {
 		tools.add(new JLabel("size:"));
 		tools.add(size);
 		tools.add(bold);
+		tools.add(color);
 		tools.add(arrow);
 		tools.add(delete);
 
@@ -167,10 +182,22 @@ public class AnnotationEditor extends JDialog {
 		size.setValue(a == null ? 0 : a.fontSize);
 		bold.setSelected(a == null || a.bold);
 		arrow.setSelected(a != null && a.arrow != null);
+		color.setIcon(a == null ? null : swatch(a.textColor()));
 		syncing = false;
-		for (final JComponent c : new JComponent[]{text, size, bold, arrow, delete})
+		for (final JComponent c : new JComponent[]{text, size, bold, color, arrow, delete})
 			c.setEnabled(a != null);
 		canvas.repaint();
+	}
+
+	private static Icon swatch(final Color c) {
+		final BufferedImage img = new BufferedImage(14, 14, BufferedImage.TYPE_INT_RGB);
+		final Graphics2D g = img.createGraphics();
+		g.setColor(c);
+		g.fillRect(0, 0, 14, 14);
+		g.setColor(Color.GRAY);
+		g.drawRect(0, 0, 13, 13);
+		g.dispose();
+		return new ImageIcon(img);
 	}
 
 	private void addLabel() {

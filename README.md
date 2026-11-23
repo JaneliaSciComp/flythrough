@@ -348,7 +348,7 @@ control:
   never invalidates a captured movie.
 
 - `channels` composites several channels of a multi-channel OME-Zarr additively,
-  each in its own colour with its own normalization and clip range. The CLAHE
+  each in its own color with its own normalization and clip range. The CLAHE
   slope, `invert` and orientation stay top-level and apply to every channel.
   Leave it out (or empty) for channel 0 in white with the top-level
   `normalization` / `histogramMin` / `histogramMax`. The intensity dialog edits it

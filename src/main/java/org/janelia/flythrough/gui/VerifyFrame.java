@@ -533,7 +533,7 @@ public class VerifyFrame extends JFrame {
 
 	// ---- thumbnails ----
 
-	/** A checkbox label: the channel's colour as a swatch, then its index. */
+	/** A checkbox label: the channel's color as a swatch, then its index. */
 	static String swatch(final MovieConfig.Channel ch) {
 		return String.format("<html><font color='#%06x'>&#9632;</font> %d</html>", ch.rgb() & 0xffffff, ch.index);
 	}

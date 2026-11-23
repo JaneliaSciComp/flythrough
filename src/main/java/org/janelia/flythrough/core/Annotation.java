@@ -34,6 +34,8 @@ import java.awt.Graphics2D;
 import java.awt.Polygon;
 import java.awt.RenderingHints;
 import java.awt.font.FontRenderContext;
+import java.awt.geom.AffineTransform;
+import java.awt.geom.Point2D;
 import java.awt.geom.Rectangle2D;
 import java.util.List;
 
@@ -53,6 +55,8 @@ public final class Annotation {
 	/** Font size in pixels at 720 lines; 0 for the default. */
 	public int fontSize = 0;
 	public boolean bold = true;
+	/** Text color as {@code #rrggbb}; null or unreadable is white. Arrows stay white. */
+	public String color;
 
 	private static final int DEFAULT_FONT = 32;
 	private static final double SHAFT = 10, HEAD_WIDTH = 32, HEAD_LENGTH = 30;
@@ -70,7 +74,16 @@ public final class Annotation {
 		final Annotation a = new Annotation(text, x, y, arrow == null ? null : arrow.clone());
 		a.fontSize = fontSize;
 		a.bold = bold;
+		a.color = color;
 		return a;
+	}
+
+	public Color textColor() {
+		try {
+			return color == null ? Color.WHITE : new Color(Integer.parseInt(color.trim().replace("#", ""), 16));
+		} catch (final NumberFormatException e) {
+			return Color.WHITE;
+		}
 	}
 
 	public Font font(final int frameHeight) {
@@ -88,25 +101,98 @@ public final class Annotation {
 	}
 
 	/**
-	 * Draw annotations in plain white onto a {@code width} &times; {@code height} frame.
+	 * Draw annotations onto a {@code width} &times; {@code height} frame, over a
+	 * feathered dark patch behind each label's text.
 	 */
 	public static void drawAll(final Graphics2D g, final List<Annotation> list, final int width, final int height) {
-		if (list == null)
+		drawAll(g, list, width, height, 1, 1, null);
+	}
+
+	/**
+	 * As above, with the labels (text and arrows) and the darkening faded separately.
+	 *
+	 * @param labels opacity of text and arrows, 0 to 1
+	 * @param shade opacity of the darkening, 0 to 1
+	 * @param toLayout maps this frame's pixels to the frame the layout was made on
+	 *        (the key point's own view), so the darkening stays on the tissue while
+	 *        the camera moves towards or away from it; null when they are the same
+	 */
+	public static void drawAll(final Graphics2D g, final List<Annotation> list, final int width, final int height,
+			final float labels, final float shade, final AffineTransform toLayout) {
+		if (list == null || list.isEmpty())
 			return;
+		if (shade > 0)
+			shade(g, list, width, height, Math.min(1, shade), toLayout);
+		if (labels <= 0)
+			return;
+		final java.awt.Composite before = g.getComposite();
+		g.setComposite(java.awt.AlphaComposite.getInstance(java.awt.AlphaComposite.SRC_OVER, Math.min(1, labels)));
 		for (final Annotation a : list)
 			a.paint(g, height);
+		g.setComposite(before);
+	}
+
+	// ponytail: one darkness and feather for every movie, move to MovieConfig if they need tuning per movie
+	/** Darkness right behind the text, 0 (none) to 1 (black). */
+	private static final double SHADE = 0.5;
+	/** Distance in pixels at 720p over which the darkening fades out from the text's box. */
+	private static final double SHADE_FEATHER = 350;
+
+	/**
+	 * Darken behind the text: full {@link #SHADE} inside each text box, fading
+	 * smoothly to nothing {@link #SHADE_FEATHER} pixels out. Where labels' patches
+	 * overlap the darker one wins, so close labels don't stack into a black hole.
+	 * Worked out on a coarse grid and stretched smoothly: the falloff is far wider
+	 * than a grid cell, so it looks the same at a fraction of the cost. Distances
+	 * are measured in the layout's frame, so the patch moves and zooms with the tissue.
+	 */
+	private static void shade(final Graphics2D g, final List<Annotation> list, final int width, final int height,
+			final float opacity, final AffineTransform toLayout) {
+		final double feather = SHADE_FEATHER * height / 720.0;
+		final java.util.List<Rectangle2D> boxes = new java.util.ArrayList<>();
+		for (final Annotation a : list)
+			if (a.text != null && !a.text.trim().isEmpty())
+				boxes.add(a.textBounds(height));
+		if (boxes.isEmpty() || feather <= 0)
+			return;
+		final int step = 8;
+		final int mw = width / step + 2, mh = height / step + 2;
+		final java.awt.image.BufferedImage mask = new java.awt.image.BufferedImage(mw, mh, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+		final Point2D.Double p = new Point2D.Double();
+		for (int j = 0; j < mh; ++j)
+			for (int i = 0; i < mw; ++i) {
+				p.setLocation(i * step, j * step);
+				if (toLayout != null)
+					toLayout.transform(p, p);
+				final double px = p.x, py = p.y;
+				double a = 0;
+				for (final Rectangle2D b : boxes) {
+					final double dx = Math.max(0, Math.max(b.getMinX() - px, px - b.getMaxX()));
+					final double dy = Math.max(0, Math.max(b.getMinY() - py, py - b.getMaxY()));
+					final double t = Math.min(1, Math.hypot(dx, dy) / feather);
+					a = Math.max(a, 1 - t * t * (3 - 2 * t)); // smoothstep: soft at both ends
+				}
+				mask.setRGB(i, j, (int) Math.round(255 * SHADE * opacity * a) << 24);
+			}
+		final Object interp = g.getRenderingHint(RenderingHints.KEY_INTERPOLATION);
+		g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+		// cell (i, j) samples pixel (i*step, j*step); shift by half a cell so it lands there
+		g.drawImage(mask, -step / 2, -step / 2, mw * step, mh * step, null);
+		if (interp != null)
+			g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, interp);
 	}
 
 	private void paint(final Graphics2D g, final int frameHeight) {
 		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 		g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-		g.setColor(Color.WHITE);
 		if (text != null && !text.isEmpty()) {
 			final Font f = font(frameHeight);
 			g.setFont(f);
+			g.setColor(textColor());
 			final Rectangle2D b = textBounds(frameHeight);
 			g.drawString(text, (float) b.getX(), (float) (b.getY() + f.getLineMetrics(text, g.getFontRenderContext()).getAscent()));
 		}
+		g.setColor(Color.WHITE);
 		if (arrow == null || arrow.length != 4)
 			return;
 		final double sc = frameHeight / 720.0;

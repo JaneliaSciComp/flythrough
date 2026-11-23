@@ -40,6 +40,7 @@ import org.janelia.flythrough.MovieConfig.Timeline;
 import org.janelia.flythrough.core.MovieRenderer;
 import org.janelia.flythrough.core.MovieViewer;
 import org.janelia.flythrough.core.MultiMovie;
+import org.janelia.flythrough.core.Notify;
 import org.janelia.flythrough.gui.SetupPanel;
 
 import bdv.util.BdvStackSource;
@@ -86,12 +87,21 @@ public class Flythrough implements Callable<Void> {
 
 	@Override
 	public Void call() throws Exception {
-		if (multi != null && !multi.isEmpty())
-			renderMultiHeadless(multi, out, rows, columns);
-		else if (config != null)
-			renderHeadless(config);
-		else
-			SwingUtilities.invokeLater(() -> new SetupPanel().setVisible(true));
+		final long start = System.currentTimeMillis();
+		try {
+			if (multi != null && !multi.isEmpty()) {
+				renderMultiHeadless(multi, out, rows, columns);
+				return null;
+			}
+			if (config != null) {
+				renderHeadless(config);
+				return null;
+			}
+		} catch (final Exception e) {
+			Notify.send("Render failed", e.getMessage() + " (after " + Notify.elapsed(start) + ")");
+			throw e;
+		}
+		SwingUtilities.invokeLater(() -> new SetupPanel().setVisible(true));
 		return null;
 	}
 
@@ -100,8 +110,9 @@ public class Flythrough implements Callable<Void> {
 
 		final MovieConfig cfg = MovieConfig.load(configFile);
 		System.out.println("Loaded config: " + cfg.keyPoints.size() + " key point(s)");
+		final long start = System.currentTimeMillis();
 		render(cfg);
-		System.out.println("Done.");
+		Notify.send("Render done", "Rendered " + cfg.moviePath + " in " + Notify.elapsed(start));
 		System.exit(0);
 	}
 
@@ -131,12 +142,13 @@ public class Flythrough implements Callable<Void> {
 			outDir = new File(first.getParentFile() == null ? first : first.getParentFile(), "multi");
 		}
 
+		final long start = System.currentTimeMillis();
 		for (final MovieConfig cfg : cfgs) {
 			System.out.println("Panel: " + cfg.dataPath);
 			render(cfg);
 		}
 		MultiMovie.compose(imageDirs(cfgs), new File(outDir, "images"), columns);
-		System.out.println("Done.");
+		Notify.send("Render done", cfgs.size() + " panels tiled into " + outDir + " in " + Notify.elapsed(start));
 		System.exit(0);
 	}
 

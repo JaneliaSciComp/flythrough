@@ -67,6 +67,7 @@ import org.janelia.flythrough.MovieConfig.Segment;
 import org.janelia.flythrough.Flythrough;
 import org.janelia.flythrough.core.MovieRenderer;
 import org.janelia.flythrough.core.MovieViewer;
+import org.janelia.flythrough.core.Notify;
 import org.janelia.flythrough.core.ViewTransforms.KeyPoint;
 
 import bdv.util.BdvStackSource;
@@ -485,6 +486,7 @@ public class VerifyFrame extends JFrame {
 		saveButton.setEnabled(false);
 		renderButton.setText("Rendering…");
 
+		final long start = System.currentTimeMillis();
 		new SwingWorker<Void, Void>() {
 			@Override
 			protected Void doInBackground() throws Exception {
@@ -499,11 +501,13 @@ public class VerifyFrame extends JFrame {
 				renderButton.setText("Render movie now");
 				try {
 					get();
+					Notify.send("Render done", "Rendered " + cfg.moviePath + " in " + Notify.elapsed(start));
 					JOptionPane.showMessageDialog(VerifyFrame.this,
 							"Rendered PNG frames to\n" + new java.io.File(cfg.moviePath, "images"),
 							"Done", JOptionPane.INFORMATION_MESSAGE);
 				} catch (final Exception ex) {
 					ex.printStackTrace();
+					Notify.send("Render failed", ex.getMessage() + " (after " + Notify.elapsed(start) + ")");
 					JOptionPane.showMessageDialog(VerifyFrame.this, "Render failed:\n" + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
 				}
 			}

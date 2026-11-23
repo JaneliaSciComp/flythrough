@@ -63,6 +63,7 @@ import org.janelia.flythrough.MovieConfig;
 import org.janelia.flythrough.core.MovieRenderer;
 import org.janelia.flythrough.core.MovieViewer;
 import org.janelia.flythrough.core.MultiMovie;
+import org.janelia.flythrough.core.Notify;
 
 import bdv.util.BdvStackSource;
 
@@ -467,6 +468,7 @@ public class MultiFrame extends JFrame {
 
 		final File out = new File(outPath.getText().trim());
 		setBusy(true, render ? "Rendering…" : "Composing…");
+		final long start = System.currentTimeMillis();
 
 		new SwingWorker<Void, Void>() {
 			@Override
@@ -483,11 +485,14 @@ public class MultiFrame extends JFrame {
 				setBusy(false, " ");
 				try {
 					get();
+					Notify.send(render ? "Render done" : "Compose done",
+							cfgs.size() + " panels tiled into " + out + " in " + Notify.elapsed(start));
 					JOptionPane.showMessageDialog(MultiFrame.this,
 							"Wrote tiled frames to\n" + new File(out, "images"),
 							"Done", JOptionPane.INFORMATION_MESSAGE);
 				} catch (final Exception ex) {
 					ex.printStackTrace();
+					Notify.send("Render failed", ex.getMessage() + " (after " + Notify.elapsed(start) + ")");
 					JOptionPane.showMessageDialog(MultiFrame.this, "Failed:\n" + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
 				}
 			}

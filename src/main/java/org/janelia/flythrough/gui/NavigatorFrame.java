@@ -28,6 +28,7 @@
 package org.janelia.flythrough.gui;
 
 import java.awt.BorderLayout;
+import java.util.List;
 
 import javax.swing.BorderFactory;
 import javax.swing.DefaultListModel;
@@ -46,6 +47,7 @@ import org.janelia.flythrough.core.ViewTransforms;
 import org.janelia.flythrough.core.ViewTransforms.KeyPoint;
 
 import bdv.util.BdvStackSource;
+import bdv.viewer.SourceAndConverter;
 import bdv.viewer.ViewerPanel;
 import org.scijava.ui.behaviour.ClickBehaviour;
 import org.scijava.ui.behaviour.io.InputTriggerConfig;
@@ -86,7 +88,11 @@ public class NavigatorFrame extends JFrame {
 	}
 
 	private void buildUi() {
-		final JLabel help = new JLabel("<html>Pan / zoom / scroll in the viewer.<br>Press <b>T</b> to capture a key point.</html>");
+		final JLabel help = new JLabel("<html>Pan / zoom / scroll in the viewer.<br>Press <b>T</b> to capture a key point."
+				+ (cfg.displayChannels().size() > 1
+						? "<br>Channels toggled off in the viewer (<b>Shift+1</b>, <b>Shift+2</b>, …) stay off at that key point."
+						: "")
+				+ "</html>");
 		help.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
 
 		list.setVisibleRowCount(14);
@@ -116,6 +122,12 @@ public class NavigatorFrame extends JFrame {
 		behaviours.install(bdv.getBdvHandle().getTriggerbindings(), "movie-maker-capture");
 		behaviours.behaviour((ClickBehaviour) (x, y) -> {
 			final KeyPoint kp = ViewTransforms.capture(vp);
+			// record which channels are on in the viewer, so the key point looks as captured
+			final List<MovieConfig.Channel> channels = cfg.displayChannels();
+			final List<SourceAndConverter<?>> sources = vp.state().getSources();
+			if (channels.size() > 1)
+				for (int c = 0; c < channels.size() && c < sources.size(); ++c)
+					kp.setHidden(channels.get(c).index, !vp.state().isSourceVisible(sources.get(c)));
 			SwingUtilities.invokeLater(() -> {
 				cfg.keyPoints.add(kp);
 				cfg.segments.add(new Segment(120, 0));

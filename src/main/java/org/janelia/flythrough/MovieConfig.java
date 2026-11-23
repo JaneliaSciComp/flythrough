@@ -267,7 +267,8 @@ public class MovieConfig {
 		for (int i = 0; i < keyPoints.size(); ++i) {
 			final AffineTransform3D t = keyPoints.get(i).toTransform();
 			t.preConcatenate(delta);
-			keyPoints.set(i, KeyPoint.of(t));
+			// in place, so the key point keeps its channel visibility
+			keyPoints.get(i).transform = t.getRowPackedCopy();
 		}
 		markOrientationCaptured();
 		return keyPoints.size();
@@ -301,6 +302,63 @@ public class MovieConfig {
 		for (int j = 1; j <= k && j < segments.size(); ++j)
 			frame += Math.max(0, segments.get(j).frames);
 		return frame;
+	}
+
+	/**
+	 * The channels the viewer shows, in source order: {@link #channels}, or with
+	 * none listed, channel 0 in white from the top-level settings.
+	 */
+	public List<Channel> displayChannels() {
+		return channels.isEmpty()
+				? Collections.singletonList(new Channel(0, "#ffffff", normalizationEnum(), histogramMin, histogramMax))
+				: channels;
+	}
+
+	/** 1 for each displayed channel shown at {@code kp}, 0 for each it hides; in source order. */
+	public float[] channelWeights(final KeyPoint kp) {
+		final List<Channel> shown = displayChannels();
+		final float[] w = new float[shown.size()];
+		for (int i = 0; i < w.length; ++i)
+			w[i] = kp.isHidden(shown.get(i).index) ? 0 : 1;
+		return w;
+	}
+
+	/**
+	 * The raw range {@code ch}'s source is clipped to 8 bit with: its own range,
+	 * widened to cover every key point's override so each can be shown from it.
+	 * With no overrides this is just the channel's range, as before.
+	 */
+	public int[] sourceRange(final Channel ch) {
+		int lo = ch.histogramMin, hi = ch.histogramMax;
+		if (ch.normalizationEnum() == Normalization.NONE)
+			for (final KeyPoint kp : keyPoints) {
+				final int[] r = kp.rangeFor(ch.index);
+				if (r != null) {
+					lo = Math.min(lo, r[0]);
+					hi = Math.max(hi, r[1]);
+				}
+			}
+		return new int[]{lo, hi};
+	}
+
+	/**
+	 * Display range of each displayed channel at {@code kp}, in the 0-255 units of
+	 * its clipped source ({@link #sourceRange}): {@code {lo0, hi0, lo1, hi1, …}} in
+	 * source order. {@code {0, 255}} where the key point does not override it.
+	 */
+	public float[] channelRanges(final KeyPoint kp) {
+		final List<Channel> shown = displayChannels();
+		final float[] r = new float[2 * shown.size()];
+		for (int i = 0; i < shown.size(); ++i) {
+			final Channel ch = shown.get(i);
+			final int[] src = sourceRange(ch);
+			final int[] own = ch.normalizationEnum() == Normalization.NONE ? kp.rangeFor(ch.index) : null;
+			final int[] want = own != null ? own : new int[]{ch.histogramMin, ch.histogramMax};
+			final double span = Math.max(1, src[1] - src[0]);
+			r[2 * i] = (float) (255 * (want[0] - src[0]) / span);
+			r[2 * i + 1] = (float) (255 * (want[1] - src[0]) / span);
+		}
+		return r;
 	}
 
 	/** The caption in force at {@code keyPoints[k]}, or null. For previews and thumbnails. */
@@ -478,6 +536,14 @@ public class MovieConfig {
 		public String[] captions;
 		/** Font-size cap per rendered frame, 0 for auto. */
 		public int[] captionFontSizes;
+		/**
+		 * Channel weights at each entry of {@link #transforms}, from
+		 * {@link MovieConfig#channelWeights}. The renderer eases between neighbours,
+		 * so a channel switched on or off at a key point fades over its incoming segment.
+		 */
+		public float[][] channelWeights;
+		/** Channel display ranges at each entry of {@link #transforms}, from {@link MovieConfig#channelRanges}; eased like the weights. */
+		public float[][] channelRanges;
 
 		public int totalFrames() {
 			int sum = 0;
@@ -502,18 +568,26 @@ public class MovieConfig {
 		final List<AffineTransform3D> t = new ArrayList<>();
 		final List<Integer> f = new ArrayList<>();
 		final List<Integer> a = new ArrayList<>();
+		final List<float[]> w = new ArrayList<>();
+		final List<float[]> r = new ArrayList<>();
 
 		final AffineTransform3D first = keyPoints.get(0).toTransform();
+		final float[] firstWeights = channelWeights(keyPoints.get(0));
+		final float[] firstRanges = channelRanges(keyPoints.get(0));
 
 		// index 0: anchor (not rendered)
 		t.add(first.copy());
 		f.add(0);
 		a.add(0);
+		w.add(firstWeights);
+		r.add(firstRanges);
 
 		// index 1: hold on the first key point (static frames)
 		t.add(first.copy());
 		f.add(Math.max(0, holdFirstFrames));
 		a.add(0);
+		w.add(firstWeights);
+		r.add(firstRanges);
 
 		// motion through the remaining key points
 		for (int k = 1; k < keyPoints.size(); ++k) {
@@ -521,6 +595,8 @@ public class MovieConfig {
 			final Segment s = segments.get(k);
 			f.add(Math.max(0, s.frames));
 			a.add(clampAccel(s.accel));
+			w.add(channelWeights(keyPoints.get(k)));
+			r.add(channelRanges(keyPoints.get(k)));
 		}
 
 		// optional return to the first key point
@@ -528,6 +604,8 @@ public class MovieConfig {
 			t.add(first.copy());
 			f.add(Math.max(0, returnFrames));
 			a.add(clampAccel(returnAccel));
+			w.add(firstWeights);
+			r.add(firstRanges);
 		}
 
 		final Timeline tl = new Timeline();
@@ -535,6 +613,8 @@ public class MovieConfig {
 		tl.frames = f.stream().mapToInt(Integer::intValue).toArray();
 		tl.accel = a.stream().mapToInt(Integer::intValue).toArray();
 		tl.firstTransformIndex = 1;
+		tl.channelWeights = w.toArray(new float[0][]);
+		tl.channelRanges = r.toArray(new float[0][]);
 		tl.captions = new String[tl.totalFrames()];
 		tl.captionFontSizes = new int[tl.captions.length];
 		paintCaptions(tl);
@@ -734,6 +814,59 @@ public class MovieConfig {
 		assert "Second".equals(ct.captions[210]) : "later label should win from where it starts";
 		assert "Second".equals(ct.captions[259]) : "later label should win the whole overlap";
 		assert ct.captions[260] == null : "both labels end at key point 2";
+
+		// per-key-point channel visibility: weights follow the timeline layout
+		// [anchor, hold, K1, K2, return], keyed by channel index, not list position
+		final MovieConfig vis = new MovieConfig();
+		vis.channels.add(new Channel(3, "#ff0000", Normalization.NONE, 0, 100));
+		vis.channels.add(new Channel(5, "#00ff00", Normalization.NONE, 0, 100));
+		for (int i = 0; i < 3; ++i)
+			vis.keyPoints.add(new KeyPoint());
+		vis.keyPoints.get(1).setHidden(5, true);
+		vis.keyPoints.get(2).setHidden(3, true);
+		vis.returnToFirst = true;
+		final float[][] vw = vis.buildTimeline().channelWeights;
+		assert vw.length == 5 : "one weight set per timeline entry, got " + vw.length;
+		assert vw[0][0] == 1 && vw[0][1] == 1 && vw[1][1] == 1 : "key point 0 shows both";
+		assert vw[2][0] == 1 && vw[2][1] == 0 : "key point 1 hides channel 5";
+		assert vw[3][0] == 0 && vw[3][1] == 1 : "key point 2 hides channel 3";
+		assert vw[4][0] == 1 && vw[4][1] == 1 : "the return leg goes back to key point 0's channels";
+
+		// unhiding the last channel drops the list, and visibility survives orientation and a save
+		vis.keyPoints.get(1).setHidden(5, false);
+		assert vis.keyPoints.get(1).hiddenChannels == null : "empty hidden list should be dropped";
+		vis.markOrientationCaptured();
+		vis.rotationDegrees = 90;
+		vis.applyOrientationToKeyPoints();
+		assert vis.keyPoints.get(2).isHidden(3) : "orientation change lost the channel visibility";
+		final File visFile = new File(root, "visibility.json");
+		vis.save(visFile);
+		assert load(visFile).keyPoints.get(2).isHidden(3) : "channel visibility lost on save";
+		assert new MovieConfig().channelWeights(vis.keyPoints.get(2)).length == 1 : "single channel default";
+
+		// per-key-point ranges: the source widens to cover them, each key point maps
+		// into its 0-255 units, CLAHE channels ignore them, and they survive a save
+		final MovieConfig rng = new MovieConfig();
+		rng.channels.add(new Channel(2, "#00ffff", Normalization.NONE, 75, 700));
+		rng.channels.add(new Channel(0, "#ffcc99", Normalization.CLAHE, 100, 1500));
+		for (int i = 0; i < 2; ++i)
+			rng.keyPoints.add(new KeyPoint());
+		assert java.util.Arrays.equals(rng.channelRanges(rng.keyPoints.get(0)), new float[]{0, 255, 0, 255})
+				: "no overrides should leave the full 8-bit range";
+		rng.keyPoints.get(0).channelRanges = new java.util.HashMap<>();
+		rng.keyPoints.get(0).channelRanges.put(2, new int[]{12, 60});
+		rng.keyPoints.get(0).channelRanges.put(0, new int[]{1, 2});
+		assert java.util.Arrays.equals(rng.sourceRange(rng.channels.get(0)), new int[]{12, 700}) : "source not widened";
+		assert java.util.Arrays.equals(rng.sourceRange(rng.channels.get(1)), new int[]{100, 1500}) : "CLAHE source widened";
+		final float[] r0 = rng.channelRanges(rng.keyPoints.get(0));
+		final float[] r1 = rng.channelRanges(rng.keyPoints.get(1));
+		assert r0[0] == 0 && Math.abs(r0[1] - 255f * 48 / 688) < 1e-3 : "override not mapped: " + r0[1];
+		assert Math.abs(r1[0] - 255f * 63 / 688) < 1e-3 && r1[1] == 255 : "own range not mapped: " + r1[0];
+		assert r0[2] == 0 && r0[3] == 255 : "CLAHE channel should ignore overrides";
+		assert rng.buildTimeline().channelRanges.length == 3 : "one range set per timeline entry";
+		final File rngFile = new File(root, "ranges.json");
+		rng.save(rngFile);
+		assert java.util.Arrays.equals(load(rngFile).keyPoints.get(0).rangeFor(2), new int[]{12, 60}) : "ranges lost on save";
 
 		System.out.println("MovieConfig self-check OK");
 	}

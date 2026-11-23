@@ -104,6 +104,8 @@ public class VerifyFrame extends JFrame {
 	private final JPanel rowsPanel = new JPanel();
 
 	private final int thumbWidth = 220;
+	/** Hidden, non-volatile viewer the thumbnails are drawn from; kept so a channel toggle can redraw one. */
+	private volatile BdvStackSource<?> thumbBdv;
 	private final int thumbHeight;
 
 	// hold / return editors
@@ -325,6 +327,23 @@ public class VerifyFrame extends JFrame {
 			}
 			controls.add(timing);
 
+			final List<MovieConfig.Channel> channels = cfg.displayChannels();
+			if (channels.size() > 1) {
+				final JPanel shown = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+				shown.setAlignmentX(LEFT_ALIGNMENT);
+				shown.add(new JLabel("channels:"));
+				for (final MovieConfig.Channel ch : channels) {
+					final JCheckBox box = new JCheckBox(swatch(ch), !row.kp.isHidden(ch.index));
+					box.setToolTipText("Show channel " + ch.index + " at this key point; it fades over the motion into it");
+					box.addActionListener(e -> {
+						row.kp.setHidden(ch.index, !box.isSelected());
+						rerenderThumb(row);
+					});
+					shown.add(box);
+				}
+				controls.add(shown);
+			}
+
 			final JPanel move = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
 			move.setAlignmentX(LEFT_ALIGNMENT);
 			final JButton up = new JButton("▲");
@@ -493,6 +512,48 @@ public class VerifyFrame extends JFrame {
 
 	// ---- thumbnails ----
 
+	/** A checkbox label: the channel's colour as a swatch, then its index. */
+	static String swatch(final MovieConfig.Channel ch) {
+		return String.format("<html><font color='#%06x'>&#9632;</font> %d</html>", ch.rgb() & 0xffffff, ch.index);
+	}
+
+	@Override
+	public void dispose() {
+		final BdvStackSource<?> handle = thumbBdv;
+		thumbBdv = null;
+		if (handle != null)
+			SwingUtilities.invokeLater(() -> handle.getBdvHandle().close());
+		super.dispose();
+	}
+
+	/** Redraw one row's thumbnail, e.g. after a channel was switched on or off. */
+	private void rerenderThumb(final Row r) {
+		final BdvStackSource<?> handle = thumbBdv;
+		if (handle == null)
+			return; // the first pass has not started yet and will draw it as it is now
+		new SwingWorker<Void, Void>() {
+			@Override
+			protected Void doInBackground() {
+				final int k = rows.indexOf(r);
+				r.thumb = scale(MovieRenderer.renderSingleFrame(
+						handle.getBdvHandle().getViewerPanel(), cfg.screenWidth, cfg.screenHeight, r.kp.toTransform(),
+						cfg.captionAtKeyPoint(k), cfg.captionFontSizeAtKeyPoint(k), cfg.channelWeights(r.kp), cfg.channelRanges(r.kp)),
+						thumbWidth, thumbHeight);
+				return null;
+			}
+
+			@Override
+			protected void done() {
+				try {
+					get();
+				} catch (final Exception ex) {
+					ex.printStackTrace();
+				}
+				rebuildRows();
+			}
+		}.execute();
+	}
+
 	private void renderThumbnailsInBackground() {
 		new SwingWorker<Void, Row>() {
 			@Override
@@ -501,35 +562,32 @@ public class VerifyFrame extends JFrame {
 				// blocks until each frame is fully and correctly rendered, so thumbnails
 				// are never captured black or lagging the previous transform (as they do
 				// on the asynchronous volatile navigation viewer).
-				BdvStackSource<?> thumbBdv = null;
-				try {
-					thumbBdv = MovieViewer.show(cfg, false);
-					final BdvStackSource<?> handle = thumbBdv;
-					final Window w = SwingUtilities.getWindowAncestor(handle.getBdvHandle().getViewerPanel());
-					SwingUtilities.invokeLater(() -> {
-						if (w != null)
-							w.setVisible(false);
-					});
-					final ViewerPanel vp = thumbBdv.getBdvHandle().getViewerPanel();
-					Thread.sleep(500);
+				final BdvStackSource<?> handle = MovieViewer.show(cfg, false);
+				final Window w = SwingUtilities.getWindowAncestor(handle.getBdvHandle().getViewerPanel());
+				SwingUtilities.invokeLater(() -> {
+					if (w != null)
+						w.setVisible(false);
+				});
+				final ViewerPanel vp = handle.getBdvHandle().getViewerPanel();
+				Thread.sleep(500);
+				// kept open for re-renders; dispose() closes it
+				thumbBdv = handle;
+				if (!isDisplayable()) { // closed while it was opening
+					SwingUtilities.invokeLater(VerifyFrame.this::dispose);
+					return null;
+				}
 
-					for (int i = 0; i < rows.size(); ++i) {
-						final Row r = rows.get(i);
-						try {
-							final BufferedImage full = MovieRenderer.renderSingleFrame(
-									vp, cfg.screenWidth, cfg.screenHeight, r.kp.toTransform(),
-									cfg.captionAtKeyPoint(i), cfg.captionFontSizeAtKeyPoint(i));
-							r.thumb = scale(full, thumbWidth, thumbHeight);
-						} catch (final Exception ex) {
-							ex.printStackTrace();
-						}
-						publish(r);
+				for (int i = 0; i < rows.size(); ++i) {
+					final Row r = rows.get(i);
+					try {
+						final BufferedImage full = MovieRenderer.renderSingleFrame(
+								vp, cfg.screenWidth, cfg.screenHeight, r.kp.toTransform(),
+								cfg.captionAtKeyPoint(i), cfg.captionFontSizeAtKeyPoint(i), cfg.channelWeights(r.kp), cfg.channelRanges(r.kp));
+						r.thumb = scale(full, thumbWidth, thumbHeight);
+					} catch (final Exception ex) {
+						ex.printStackTrace();
 					}
-				} finally {
-					if (thumbBdv != null) {
-						final BdvStackSource<?> handle = thumbBdv;
-						SwingUtilities.invokeLater(() -> handle.getBdvHandle().close());
-					}
+					publish(r);
 				}
 				return null;
 			}

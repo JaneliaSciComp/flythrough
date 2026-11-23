@@ -29,7 +29,6 @@ package org.janelia.flythrough.core;
 
 import java.awt.Window;
 import java.io.IOException;
-import java.util.Collections;
 import java.util.List;
 
 import javax.swing.SwingUtilities;
@@ -58,10 +57,7 @@ public final class MovieViewer {
 
 	public static BdvStackSource<?> show(final MovieConfig cfg, final boolean interactive) throws IOException {
 
-		// no channel list: channel 0 in white, from the top-level settings
-		final List<MovieConfig.Channel> channels = cfg.channels.isEmpty()
-				? Collections.singletonList(new MovieConfig.Channel(0, "#ffffff", cfg.normalizationEnum(), cfg.histogramMin, cfg.histogramMax))
-				: cfg.channels;
+		final List<MovieConfig.Channel> channels = cfg.displayChannels();
 
 		final int threads = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
 		final SharedQueue queue = interactive ? new SharedQueue(threads) : null;
@@ -69,9 +65,14 @@ public final class MovieViewer {
 		// the first source added fixes the viewer's world; the key points are
 		// anchored to it (see ViewTransforms.sourceTransform), and every channel shares it
 		BdvStackSource<?> bdv = null;
-		for (final MovieConfig.Channel ch : channels) {
+		// the channels' own ranges, in the units of their (possibly widened) sources
+		final float[] base = cfg.channelRanges(new ViewTransforms.KeyPoint());
+		for (int i = 0; i < channels.size(); ++i) {
+			final MovieConfig.Channel ch = channels.get(i);
+			// clipped wide enough for every key point's range override; see MovieConfig.sourceRange
+			final int[] range = cfg.sourceRange(ch);
 			final RandomAccessibleIntervalMipmapSource<UnsignedByteType> source = MipmapSourceFactory.create(
-					cfg, interactive, ch.index, ch.normalizationEnum(), ch.histogramMin, ch.histogramMax);
+					cfg, interactive, ch.index, ch.normalizationEnum(), range[0], range[1]);
 			final BdvOptions options = BdvOptions.options().numRenderingThreads(threads);
 			if (bdv != null)
 				options.addTo(bdv);
@@ -79,7 +80,7 @@ public final class MovieViewer {
 					? BdvFunctions.show((Source) source.asVolatile(queue), options)
 					: BdvFunctions.show(source, options);
 			bdv.setColor(new ARGBType(ch.rgb() | 0xff000000));
-			bdv.setDisplayRange(0, 255);
+			bdv.setDisplayRange(base[2 * i], base[2 * i + 1]);
 		}
 
 		bdv.getBdvHandle().getViewerPanel().setInterpolation(Interpolation.NLINEAR);

@@ -351,8 +351,8 @@ control:
   each in its own colour with its own normalization and clip range. The CLAHE
   slope, `invert` and orientation stay top-level and apply to every channel.
   Leave it out (or empty) for channel 0 in white with the top-level
-  `normalization` / `histogramMin` / `histogramMax`. The GUI does not edit it yet,
-  so set it here:
+  `normalization` / `histogramMin` / `histogramMax`. The intensity dialog edits it
+  — a row per channel, with **Add channel** — or set it here:
 
   ```json
   "channels": [
@@ -361,6 +361,13 @@ control:
     { "index": 2, "color": "#ff00ff", "normalization": "NONE",  "histogramMin": 10,  "histogramMax": 125 }
   ]
   ```
+
+- `keyPoints[k].hiddenChannels` lists the channel indices (the `index` of a
+  `channels` entry) switched off at that key point; leave it out to show them
+  all. A channel switched on or off at a key point fades over the motion into
+  it, on the same acceleration curve as the camera. Set it with the channel
+  checkboxes on each **Verify** row, or by toggling channels in the viewer
+  (**Shift+1**, **Shift+2**, …) before capturing with **T**.
 
 Per-level scale / anisotropy is read automatically from the dataset's OME-NGFF
 `multiscales` metadata — there is no anisotropy parameter. The spatial `unit` from
@@ -376,7 +383,6 @@ voxel size divided by `expansionFactor`.
   (the volume-extent box in the corner) is a navigation aid: it stays in the
   interactive viewer but is not drawn into the movie, its thumbnails, or the
   multi-volume preview.
-- Multi-channel compositing is config-only (see `channels`); the GUI edits a single channel.
 - PNG frame-sequence output (no built-in video encoding).
 - Multi-volume panels share no timing — match their frame counts by hand if you
   don't want the short ones to freeze.

@@ -47,6 +47,7 @@ import javax.imageio.ImageIO;
 
 import bdv.cache.CacheControl;
 import bdv.viewer.BasicViewerState;
+import bdv.viewer.SourceAndConverter;
 import bdv.viewer.ViewerPanel;
 import bdv.viewer.ViewerState;
 import bdv.viewer.animate.SimilarityTransformAnimator;
@@ -59,6 +60,10 @@ import org.janelia.flythrough.MovieConfig;
 import org.janelia.flythrough.MovieConfig.Timeline;
 
 import ij.process.ColorProcessor;
+import net.imglib2.display.ColorConverter;
+import net.imglib2.display.RealARGBColorConverter;
+import net.imglib2.type.numeric.ARGBType;
+import net.imglib2.type.numeric.RealType;
 import net.imglib2.realtransform.AffineTransform3D;
 
 /**
@@ -248,6 +253,8 @@ public final class MovieRenderer {
 		// Work out every frame's transform up front, on one thread: the animator is
 		// stateful, and this is microseconds of work next to rendering.
 		final AffineTransform3D[] perFrame = new AffineTransform3D[start + tl.totalFrames()];
+		final float[][] perFrameWeights = new float[perFrame.length][];
+		final float[][] perFrameRanges = new float[perFrame.length][];
 		int i = start;
 		for (int k = tl.firstTransformIndex; k < tl.transforms.length; ++k) {
 			final SimilarityTransformAnimator animator = new SimilarityTransformAnimator(
@@ -258,9 +265,15 @@ public final class MovieRenderer {
 					0);
 
 			for (int d = 0; d < tl.frames[k]; ++d) {
-				final AffineTransform3D tkd = animator.get(accel((double) d / (double) tl.frames[k], tl.accel[k]));
+				// one eased t drives both the camera and any channel fade
+				final double t = accel((double) d / (double) tl.frames[k], tl.accel[k]);
+				final AffineTransform3D tkd = animator.get(t);
 				tkd.preConcatenate(recentre.inverse());
 				tkd.preConcatenate(recentre);
+				if (tl.channelWeights != null)
+					perFrameWeights[i] = lerp(tl.channelWeights[k - 1], tl.channelWeights[k], t);
+				if (tl.channelRanges != null)
+					perFrameRanges[i] = lerp(tl.channelRanges[k - 1], tl.channelRanges[k], t);
 				perFrame[i++] = tkd;
 			}
 		}
@@ -288,7 +301,7 @@ public final class MovieRenderer {
 				final int frame = f;
 				futures.add(pool.submit(() -> {
 					final Worker w = worker.get();
-					final BufferedImage bi = w.paint(perFrame[frame], width, height);
+					final BufferedImage bi = w.paint(perFrame[frame], perFrameWeights[frame], perFrameRanges[frame], width, height);
 
 					if (tl.captions != null && frame < tl.captions.length) {
 						final Graphics2D cg = bi.createGraphics();
@@ -317,9 +330,20 @@ public final class MovieRenderer {
 		}
 	}
 
+	private static float[] lerp(final float[] a, final float[] b, final double t) {
+		final float[] w = new float[Math.min(a.length, b.length)];
+		for (int c = 0; c < w.length; ++c)
+			w[c] = (float) (a[c] + (b[c] - a[c]) * t);
+		return w;
+	}
+
 	/**
 	 * Everything one rendering thread needs of its own. The source — and so the
 	 * cache of computed blocks — is shared; only the per-frame scratch is not.
+	 *
+	 * <p>That includes the colour converters: a channel is faded by dimming its
+	 * colour, and the viewer's own converters are shared with the live window
+	 * and every other worker, so each worker draws through copies.</p>
 	 */
 	private static final class Worker {
 
@@ -327,15 +351,71 @@ public final class MovieRenderer {
 		private final MultiResolutionRenderer renderer;
 		private final ScaleBarOverlayRenderer scalebar = new ScaleBarOverlayRenderer();
 		private final ViewerState state;
+		/** The state's sources, in channel order, with this worker's converter and full colour for each (null where it cannot be faded). */
+		private final List<SourceAndConverter<?>> sources = new ArrayList<>();
+		private final List<ColorConverter> converters = new ArrayList<>();
+		private final List<ARGBType> colors = new ArrayList<>();
 
 		Worker(final ViewerPanel viewer, final int width, final int height, final int threads) {
 			this.target = new Target(width, height);
 			this.renderer = newRenderer(target, threads);
 			// a private copy: driving the live panel's state would repaint the window
 			this.state = new BasicViewerState(viewer.state());
+
+			final SourceAndConverter<?> current = state.getCurrentSource();
+			final List<SourceAndConverter<?>> originals = new ArrayList<>(state.getSources());
+			state.clearSources();
+			for (final SourceAndConverter<?> sac : originals) {
+				final SourceAndConverter<?> own = withOwnConverter(sac);
+				state.addSource(own);
+				state.setSourceActive(own, true);
+				// the scale bar reads its voxel size from the current source
+				if (sac == current)
+					state.setCurrentSource(own);
+				sources.add(own);
+				final boolean fadeable = own != sac;
+				converters.add(fadeable ? (ColorConverter) own.getConverter() : null);
+				colors.add(fadeable ? ((ColorConverter) sac.getConverter()).getColor().copy() : null);
+			}
 		}
 
-		BufferedImage paint(final AffineTransform3D tkd, final int width, final int height) {
+		@SuppressWarnings({"unchecked", "rawtypes"})
+		private static SourceAndConverter<?> withOwnConverter(final SourceAndConverter sac) {
+			if (!(sac.getConverter() instanceof ColorConverter) || !(sac.getSpimSource().getType() instanceof RealType))
+				return sac;
+			final ColorConverter shared = (ColorConverter) sac.getConverter();
+			final RealARGBColorConverter own = RealARGBColorConverter.create(
+					(RealType) sac.getSpimSource().getType(), shared.getMin(), shared.getMax());
+			own.setColor(shared.getColor().copy());
+			return new SourceAndConverter(sac.getSpimSource(), own);
+		}
+
+		/**
+		 * Scale each channel's colour by its weight (null: full strength) and set its
+		 * display range from {@code ranges} ({@code {lo0, hi0, …}}; null: leave the viewer's).
+		 */
+		private void weigh(final float[] weights, final float[] ranges) {
+			for (int c = 0; c < sources.size(); ++c) {
+				final float w = weights == null || c >= weights.length ? 1 : Math.max(0, Math.min(1, weights[c]));
+				state.setSourceActive(sources.get(c), w > 0);
+				final ColorConverter conv = converters.get(c);
+				if (conv == null)
+					continue;
+				if (ranges != null && 2 * c + 1 < ranges.length) {
+					conv.setMin(ranges[2 * c]);
+					conv.setMax(ranges[2 * c + 1]);
+				}
+				final int rgb = colors.get(c).get();
+				conv.setColor(new ARGBType(ARGBType.rgba(
+						Math.round(ARGBType.red(rgb) * w),
+						Math.round(ARGBType.green(rgb) * w),
+						Math.round(ARGBType.blue(rgb) * w),
+						ARGBType.alpha(rgb))));
+			}
+		}
+
+		BufferedImage paint(final AffineTransform3D tkd, final float[] weights, final float[] ranges, final int width, final int height) {
+			weigh(weights, ranges);
 			state.setViewerTransform(tkd);
 			renderer.requestRepaint();
 			renderer.paint(state);
@@ -367,17 +447,25 @@ public final class MovieRenderer {
 			final int height,
 			final AffineTransform3D keyTransform) {
 
-		return renderSingleFrame(viewer, width, height, keyTransform, null, 0);
+		return renderSingleFrame(viewer, width, height, keyTransform, null, 0, null, null);
 	}
 
-	/** As above, with the caption that is in force at this key point drawn on. */
+	/**
+	 * As above, with the caption that is in force at this key point drawn on and
+	 * the channels it hides left out.
+	 *
+	 * @param channelWeights from {@link MovieConfig#channelWeights}; null shows every channel
+	 * @param channelRanges from {@link MovieConfig#channelRanges}; null keeps the viewer's display ranges
+	 */
 	public static BufferedImage renderSingleFrame(
 			final ViewerPanel viewer,
 			final int width,
 			final int height,
 			final AffineTransform3D keyTransform,
 			final String caption,
-			final int captionFontSize) {
+			final int captionFontSize,
+			final float[] channelWeights,
+			final float[] channelRanges) {
 
 		final AffineTransform3D recentre = recentre(width, height);
 		final Worker worker = new Worker(viewer, width, height, Runtime.getRuntime().availableProcessors());
@@ -390,7 +478,7 @@ public final class MovieRenderer {
 		tkd.preConcatenate(recentre.inverse());
 		tkd.preConcatenate(recentre);
 
-		final BufferedImage bi = worker.paint(tkd, width, height);
+		final BufferedImage bi = worker.paint(tkd, channelWeights, channelRanges, width, height);
 		final Graphics2D cg = bi.createGraphics();
 		drawCaption(cg, caption, width, height, captionFontSize);
 		cg.dispose();

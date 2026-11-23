@@ -31,15 +31,21 @@ import java.awt.BorderLayout;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
+import java.util.ArrayList;
+import java.util.List;
 
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
+import javax.swing.JColorChooser;
 import javax.swing.JComboBox;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JSpinner;
 import javax.swing.JTextField;
+import javax.swing.SpinnerNumberModel;
+import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 
 import org.janelia.flythrough.MovieConfig;
@@ -50,7 +56,8 @@ import bdv.util.BdvStackSource;
 import net.imglib2.realtransform.AffineTransform3D;
 
 /**
- * Stage 1b: tune the intensity range / normalization while previewing the data.
+ * Stage 1b: tune the intensity range / normalization while previewing the data —
+ * per channel, for a multi-channel dataset, each drawn in its own colour.
  * <b>Reload</b> rebuilds the viewer with the current values (the current view is
  * preserved); <b>OK</b> hands the viewer on to keyframe capture (Stage 2).
  */
@@ -72,10 +79,10 @@ public class IntensityFrame extends JFrame {
 		/** Re-applied after each reload, which arrives with a fresh, unnamed window. */
 		private final String windowTitle;
 
-		private final JComboBox<Normalization> normalization = new JComboBox<>(Normalization.values());
 		private final JTextField claheSlope = new JTextField(8);
-		private final JTextField histogramMin = new JTextField(8);
-		private final JTextField histogramMax = new JTextField(8);
+		/** One row per channel, in source order; see {@link #apply()} for how they are stored. */
+		private final List<ChannelRow> channelRows = new ArrayList<>();
+		private final JPanel channelsPanel = new JPanel(new GridBagLayout());
 		private final JComboBox<String> invert = new JComboBox<>(new String[]{"no", "yes"});
 		private final JTextField screenWidth = new JTextField(6);
 		private final JTextField screenHeight = new JTextField(6);
@@ -96,10 +103,10 @@ public class IntensityFrame extends JFrame {
 			this.bdv = bdv;
 			this.windowTitle = windowTitle;
 			MovieViewer.setWindowTitle(bdv, windowTitle);
-			normalization.setSelectedItem(cfg.normalizationEnum());
 			claheSlope.setText(Float.toString(cfg.claheSlope));
-			histogramMin.setText(Integer.toString(cfg.histogramMin));
-			histogramMax.setText(Integer.toString(cfg.histogramMax));
+			for (final MovieConfig.Channel ch : cfg.displayChannels())
+				channelRows.add(new ChannelRow(ch));
+			rebuildChannels();
 			invert.setSelectedItem(cfg.invert ? "yes" : "no");
 			screenWidth.setText(Integer.toString(cfg.screenWidth));
 			screenHeight.setText(Integer.toString(cfg.screenHeight));
@@ -110,10 +117,8 @@ public class IntensityFrame extends JFrame {
 			c.insets = new Insets(3, 5, 3, 5);
 			c.anchor = GridBagConstraints.WEST;
 			int row = 0;
-			row = SetupPanel.addRow(this, c, row, "Normalization:", normalization);
+			row = SetupPanel.addRow(this, c, row, "Channels:", channelsPanel);
 			row = SetupPanel.addRow(this, c, row, "CLAHE slope:", claheSlope);
-			row = SetupPanel.addRow(this, c, row, "Histogram clip min (16-bit):", histogramMin);
-			row = SetupPanel.addRow(this, c, row, "Histogram clip max (16-bit):", histogramMax);
 			row = SetupPanel.addRow(this, c, row, "Invert intensities:", invert);
 
 			// the canvas size is what the movie is rendered at, so it is worth being
@@ -237,20 +242,149 @@ public class IntensityFrame extends JFrame {
 		 * needs no rebuild of the source.
 		 */
 		private String sig() {
-			return normalization.getSelectedItem() + "|" + claheSlope.getText().trim() + "|"
-					+ histogramMin.getText().trim() + "|" + histogramMax.getText().trim() + "|" + invert.getSelectedItem();
+			final StringBuilder sb = new StringBuilder(claheSlope.getText().trim() + "|" + invert.getSelectedItem());
+			for (final ChannelRow r : channelRows)
+				sb.append("|").append(r.sig());
+			return sb.toString();
 		}
 
 		/** Push the fields into the config. */
 		private void apply() {
 			applySize();
-			cfg.normalization = ((Normalization) normalization.getSelectedItem()).name();
 			cfg.claheSlope = Float.parseFloat(claheSlope.getText().trim());
-			cfg.histogramMin = Integer.parseInt(histogramMin.getText().trim());
-			cfg.histogramMax = Integer.parseInt(histogramMax.getText().trim());
 			cfg.invert = "yes".equals(invert.getSelectedItem());
-			if (cfg.histogramMin >= cfg.histogramMax)
-				throw new NumberFormatException("clip min must be < clip max");
+
+			final List<MovieConfig.Channel> channels = new ArrayList<>();
+			for (final ChannelRow r : channelRows)
+				channels.add(r.toChannel());
+			final MovieConfig.Channel only = channels.get(0);
+			if (channels.size() == 1 && only.index == 0 && only.rgb() == 0xffffff) {
+				// a plain single channel lives in the top-level fields, as it always has
+				cfg.channels = new ArrayList<>();
+				cfg.normalization = only.normalization;
+				cfg.histogramMin = only.histogramMin;
+				cfg.histogramMax = only.histogramMax;
+			} else {
+				cfg.channels = channels;
+			}
+		}
+
+		/** Colours handed to added channels, in turn. */
+		private static final String[] PALETTE = {"#00ff00", "#ff00ff", "#00ffff", "#ffff00", "#ff0000", "#0000ff"};
+
+		private void rebuildChannels() {
+			channelsPanel.removeAll();
+			final GridBagConstraints g = new GridBagConstraints();
+			g.insets = new Insets(1, 2, 1, 2);
+			g.anchor = GridBagConstraints.WEST;
+			g.gridy = 0;
+			final String[] headers = {"c", "colour", "normalization", "clip min", "clip max (16-bit)"};
+			for (int x = 0; x < headers.length; ++x) {
+				g.gridx = x;
+				channelsPanel.add(new JLabel(headers[x]), g);
+			}
+			for (final ChannelRow r : channelRows) {
+				++g.gridy;
+				g.gridx = 0;
+				for (final java.awt.Component part : new java.awt.Component[]{r.index, r.color, r.normalization, r.min, r.max, r.remove}) {
+					channelsPanel.add(part, g);
+					++g.gridx;
+				}
+				r.remove.setEnabled(channelRows.size() > 1);
+			}
+			final JButton add = new JButton("Add channel");
+			add.addActionListener(e -> {
+				final ChannelRow last = channelRows.get(channelRows.size() - 1);
+				final MovieConfig.Channel ch = last.toChannelUnchecked();
+				int next = 0;
+				for (final ChannelRow r : channelRows)
+					next = Math.max(next, (Integer) r.index.getValue() + 1);
+				ch.index = next;
+				ch.color = PALETTE[(channelRows.size() - 1) % PALETTE.length];
+				channelRows.add(new ChannelRow(ch));
+				rebuildChannels();
+			});
+			++g.gridy;
+			g.gridx = 0;
+			g.gridwidth = GridBagConstraints.REMAINDER;
+			channelsPanel.add(add, g);
+
+			channelsPanel.revalidate();
+			channelsPanel.repaint();
+			final java.awt.Window w = SwingUtilities.getWindowAncestor(this);
+			if (w instanceof IntensityFrame)
+				w.pack();
+		}
+
+		/** The editor for one channel. Nothing reaches the config until {@link #apply()}. */
+		private final class ChannelRow {
+			final JSpinner index;
+			final JButton color = new JButton();
+			final JComboBox<Normalization> normalization = new JComboBox<>(Normalization.values());
+			final JTextField min = new JTextField(6);
+			final JTextField max = new JTextField(6);
+			final JButton remove = new JButton("✕");
+			String hex;
+
+			ChannelRow(final MovieConfig.Channel ch) {
+				index = new JSpinner(new SpinnerNumberModel(Math.max(0, ch.index), 0, 1000, 1));
+				index.setToolTipText("Index along the dataset's channel axis");
+				setColor(ch.color);
+				color.setToolTipText("Pick the colour this channel is drawn in");
+				color.addActionListener(e -> {
+					final java.awt.Color picked = JColorChooser.showDialog(IntensityForm.this, "Channel colour",
+							new java.awt.Color(rgb()));
+					if (picked != null)
+						setColor(String.format("#%06x", picked.getRGB() & 0xffffff));
+				});
+				normalization.setSelectedItem(ch.normalizationEnum());
+				min.setText(Integer.toString(ch.histogramMin));
+				max.setText(Integer.toString(ch.histogramMax));
+				remove.setToolTipText("Remove this channel");
+				remove.addActionListener(e -> {
+					channelRows.remove(this);
+					rebuildChannels();
+				});
+			}
+
+			private void setColor(final String c) {
+				hex = c;
+				color.setText(String.format("<html><font color='#%06x'>&#9632;&#9632;</font></html>", rgb()));
+			}
+
+			private int rgb() {
+				try {
+					return Integer.parseInt(hex.replace("#", ""), 16) & 0xffffff;
+				} catch (final Exception e) {
+					return 0xffffff;
+				}
+			}
+
+			String sig() {
+				return index.getValue() + "," + hex + "," + normalization.getSelectedItem() + ","
+						+ min.getText().trim() + "," + max.getText().trim();
+			}
+
+			/** The row as a channel; throws on a bad or inverted clip range. */
+			MovieConfig.Channel toChannel() {
+				final MovieConfig.Channel ch = new MovieConfig.Channel(
+						(Integer) index.getValue(), String.format("#%06x", rgb()),
+						(Normalization) normalization.getSelectedItem(),
+						Integer.parseInt(min.getText().trim()), Integer.parseInt(max.getText().trim()));
+				if (ch.histogramMin >= ch.histogramMax)
+					throw new NumberFormatException("channel " + ch.index + ": clip min must be < clip max");
+				return ch;
+			}
+
+			/** As {@link #toChannel()}, falling back to the full range where the fields do not parse. */
+			MovieConfig.Channel toChannelUnchecked() {
+				try {
+					return toChannel();
+				} catch (final NumberFormatException e) {
+					return new MovieConfig.Channel((Integer) index.getValue(), hex,
+							(Normalization) normalization.getSelectedItem(), 0, 65535);
+				}
+			}
 		}
 	}
 

@@ -27,6 +27,10 @@
  */
 package org.janelia.flythrough.core;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
 import javax.swing.SwingUtilities;
 
 import org.janelia.flythrough.MovieConfig;
@@ -58,7 +62,45 @@ public final class ViewTransforms {
 		/** Full feed transform, 12 row-packed doubles (m00,m01,m02,m03,m10,…,m23). */
 		public double[] transform;
 
+		/**
+		 * Channels (OME-Zarr {@code c} indices) switched off at this key point.
+		 * Null or empty shows them all, so older configs keep every channel on.
+		 */
+		public List<Integer> hiddenChannels;
+
+		/**
+		 * Per-channel intensity range in force at this key point, as raw
+		 * {@code [min, max]} keyed by channel index; it eases in over the incoming
+		 * segment. Channels not listed use their own range. Only applies to channels
+		 * with normalization {@code NONE} — CLAHE output is not linear in the raw values.
+		 */
+		public Map<Integer, int[]> channelRanges;
+
 		public KeyPoint() {}
+
+		/** This key point's range override for {@code channel}, or null if it has none (or a bad one). */
+		public int[] rangeFor(final int channel) {
+			final int[] r = channelRanges == null ? null : channelRanges.get(channel);
+			return r != null && r.length == 2 && r[0] < r[1] ? r : null;
+		}
+
+		public boolean isHidden(final int channel) {
+			return hiddenChannels != null && hiddenChannels.contains(channel);
+		}
+
+		public void setHidden(final int channel, final boolean hidden) {
+			if (hidden == isHidden(channel))
+				return;
+			if (hidden) {
+				if (hiddenChannels == null)
+					hiddenChannels = new ArrayList<>();
+				hiddenChannels.add(channel);
+			} else {
+				hiddenChannels.remove(Integer.valueOf(channel));
+				if (hiddenChannels.isEmpty())
+					hiddenChannels = null; // keep the saved JSON free of empty lists
+			}
+		}
 
 		public static KeyPoint of(final AffineTransform3D feed) {
 			final KeyPoint kp = new KeyPoint();

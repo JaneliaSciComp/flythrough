@@ -88,6 +88,9 @@ public class Flythrough implements Callable<Void> {
 	@Override
 	public Void call() throws Exception {
 		final long start = System.currentTimeMillis();
+		// load Notify now: it is otherwise first needed when the render ends, and if
+		// the jar was rebuilt meanwhile the running JVM can no longer load it
+		Notify.elapsed(start);
 		try {
 			if (multi != null && !multi.isEmpty()) {
 				renderMultiHeadless(multi, out, rows, columns);

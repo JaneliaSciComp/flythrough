@@ -231,6 +231,34 @@ public class MovieConfig {
 	/** Captions drawn over the top of the frame; see {@link Label}. Later entries win where they overlap. */
 	public List<Label> labels = new ArrayList<>();
 
+	/**
+	 * A color key in the top-right corner: a swatch of each listed channel's
+	 * color with its name. Shown from one key point up to, but not including,
+	 * another, like a caption. Null for none.
+	 */
+	public Legend legend;
+
+	public static class Legend {
+		public static class Entry {
+			/** Channel index (OME-Zarr {@code c}); the swatch takes that channel's color. */
+			public int channel;
+			public String text = "";
+
+			public Entry() {}
+
+			public Entry(final int channel, final String text) {
+				this.channel = channel;
+				this.text = text;
+			}
+		}
+
+		public List<Entry> entries = new ArrayList<>();
+		/** First key point the legend is shown from, inclusive. */
+		public int fromKeyPoint = 0;
+		/** Key point the legend is shown until, exclusive. -1 runs to the end of the movie. */
+		public int toKeyPoint = -1;
+	}
+
 	/** Record the current orientation as the one the key points belong to. */
 	public void markOrientationCaptured() {
 		keyPointOrientation = new Orientation();
@@ -370,6 +398,32 @@ public class MovieConfig {
 			r[2 * i + 1] = (float) (255 * (want[1] - src[0]) / span);
 		}
 		return r;
+	}
+
+	/** Whether the legend is up at {@code keyPoints[k]}. For previews and thumbnails. */
+	public boolean legendAtKeyPoint(final int k) {
+		return legend != null && !legend.entries.isEmpty() && k >= legend.fromKeyPoint
+				&& (legend.toKeyPoint < 0 || k < legend.toKeyPoint);
+	}
+
+	/** Each legend entry's swatch color: its channel's, or white for a channel that isn't shown. */
+	public java.awt.Color[] legendColors() {
+		final java.awt.Color[] c = new java.awt.Color[legend == null ? 0 : legend.entries.size()];
+		for (int i = 0; i < c.length; ++i) {
+			c[i] = java.awt.Color.WHITE;
+			for (final Channel ch : displayChannels())
+				if (ch.index == legend.entries.get(i).channel)
+					c[i] = new java.awt.Color(ch.rgb());
+		}
+		return c;
+	}
+
+	/** Each legend entry's text, in order. */
+	public String[] legendTexts() {
+		final String[] t = new String[legend == null ? 0 : legend.entries.size()];
+		for (int i = 0; i < t.length; ++i)
+			t[i] = legend.entries.get(i).text;
+		return t;
 	}
 
 	/** The caption in force at {@code keyPoints[k]}, or null. For previews and thumbnails. */
@@ -545,6 +599,11 @@ public class MovieConfig {
 		public int firstTransformIndex = 1;
 		/** Caption per rendered frame, null where there is none. Indexed like the PNG sequence. */
 		public String[] captions;
+		/** Whether the legend is drawn on each rendered frame; see {@link MovieConfig#legend}. */
+		public boolean[] legendShown;
+		/** The legend's swatch colors and texts, in order. */
+		public java.awt.Color[] legendColors;
+		public String[] legendTexts;
 		/** Font-size cap per rendered frame, 0 for auto. */
 		public int[] captionFontSizes;
 		/** Key-point annotations per rendered frame, null where there are none; see {@link KeyPoint#annotations}. */
@@ -653,6 +712,15 @@ public class MovieConfig {
 		tl.captionFontSizes = new int[tl.captions.length];
 		paintCaptions(tl);
 		paintAnnotations(tl);
+		tl.legendShown = new boolean[tl.captions.length];
+		tl.legendColors = legendColors();
+		tl.legendTexts = legendTexts();
+		if (legend != null && !legend.entries.isEmpty()) {
+			final int from = Math.max(0, Math.min(tl.legendShown.length, frameAtKeyPoint(legend.fromKeyPoint)));
+			final int to = legend.toKeyPoint < 0 ? tl.legendShown.length
+					: Math.max(from, Math.min(tl.legendShown.length, frameAtKeyPoint(legend.toKeyPoint)));
+			java.util.Arrays.fill(tl.legendShown, from, to, true);
+		}
 		return tl;
 	}
 
@@ -921,6 +989,16 @@ public class MovieConfig {
 		assert ct.annotationAnchor[150] == 210 && ct.annotationAnchor[280] == 210 && ct.annotationAnchor[300] == -1
 				: "the darkening is laid out on key point 1's own frame";
 		assert "Later".equals(ct.captions[300]) && ct.captions[299] == null : "caption should follow the hold";
+
+		// the legend covers its key-point span like a caption, holds included
+		cap.legend = new Legend();
+		cap.legend.entries.add(new Legend.Entry(1, "Pre"));
+		cap.legend.toKeyPoint = 2;
+		final Timeline lt = cap.buildTimeline();
+		assert lt.legendShown[0] && lt.legendShown[299] && !lt.legendShown[300] : "legend should run from the start to key point 2";
+		assert cap.legendAtKeyPoint(1) && !cap.legendAtKeyPoint(2) : "legend key point lookup";
+		assert lt.legendColors.length == 1 && java.awt.Color.WHITE.equals(lt.legendColors[0]) : "an unshown channel's swatch is white";
+		cap.legend = null;
 		final int hk = 1 + 2; // anchor, start hold, K1, then K1's hold
 		assert java.util.Arrays.equals(ct.transforms[hk].getRowPackedCopy(), ct.transforms[hk - 1].getRowPackedCopy()) && ct.frames[hk] == 40 : "hold is a still entry after its key point";
 		cap.keyPoints.get(1).holdFrames = 0;

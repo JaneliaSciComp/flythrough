@@ -547,17 +547,18 @@ public class VerifyFrame extends JFrame {
 		super.dispose();
 	}
 
-	/** A row's key point at full movie size, as the movie shows it on arrival (annotations optional). */
+	/** A row's key point at full movie size, as the movie shows it on arrival (annotations optional; the legend always, where it is up). */
 	private BufferedImage renderKeyPoint(final ViewerPanel vp, final Row r, final boolean annotations) {
 		final int k = rows.indexOf(r);
 		final BufferedImage full = MovieRenderer.renderSingleFrame(
 				vp, cfg.screenWidth, cfg.screenHeight, r.kp.toTransform(),
 				cfg.captionAtKeyPoint(k), cfg.captionFontSizeAtKeyPoint(k), cfg.channelWeights(r.kp), cfg.channelRanges(r.kp));
-		if (annotations) {
-			final java.awt.Graphics2D g = full.createGraphics();
+		final java.awt.Graphics2D g = full.createGraphics();
+		if (annotations)
 			Annotation.drawAll(g, r.kp.annotations, cfg.screenWidth, cfg.screenHeight);
-			g.dispose();
-		}
+		if (cfg.legendAtKeyPoint(k))
+			MovieRenderer.drawLegend(g, cfg.legendColors(), cfg.legendTexts(), cfg.screenWidth, cfg.screenHeight);
+		g.dispose();
 		return full;
 	}
 

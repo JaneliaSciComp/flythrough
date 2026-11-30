@@ -130,6 +130,40 @@ public final class MovieRenderer {
 	private static final float CAPTION_MAX_WIDTH_FRACTION = 0.92f;
 
 	/**
+	 * Draw a color key in the top-right corner: one row per entry, a square of
+	 * its color and its name, on a translucent dark panel. Sized from the frame
+	 * height, so a 720p layout keeps its proportions at other sizes.
+	 */
+	public static void drawLegend(final Graphics2D g, final Color[] colors, final String[] texts, final int width, final int height) {
+		if (colors == null || colors.length == 0)
+			return;
+		final double s = height / 720.0;
+		final Font font = new Font("Helvetica", Font.BOLD, (int) Math.round(24 * s));
+		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+		g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+		g.setFont(font);
+		final FontMetrics fm = g.getFontMetrics();
+		final int pad = (int) Math.round(14 * s), swatch = (int) Math.round(22 * s), gap = (int) Math.round(12 * s);
+		final int row = Math.max(swatch, fm.getHeight()), rowGap = (int) Math.round(8 * s), margin = (int) Math.round(20 * s);
+		int textW = 0;
+		for (final String t : texts)
+			textW = Math.max(textW, fm.stringWidth(t == null ? "" : t));
+		final int boxW = pad + swatch + gap + textW + pad;
+		final int boxH = pad + colors.length * row + (colors.length - 1) * rowGap + pad;
+		final int x0 = width - margin - boxW, y0 = margin;
+
+		g.setColor(new Color(0, 0, 0, 150));
+		g.fillRoundRect(x0, y0, boxW, boxH, (int) Math.round(12 * s), (int) Math.round(12 * s));
+		for (int i = 0; i < colors.length; ++i) {
+			final int y = y0 + pad + i * (row + rowGap);
+			g.setColor(colors[i]);
+			g.fillRect(x0 + pad, y + (row - swatch) / 2, swatch, swatch);
+			g.setColor(Color.WHITE);
+			g.drawString(texts[i] == null ? "" : texts[i], x0 + pad + swatch + gap, y + (row - fm.getHeight()) / 2 + fm.getAscent());
+		}
+	}
+
+	/**
 	 * Draw a caption centred across the top of the frame.
 	 *
 	 * <p>The size is taken from the frame height, then shrunk until the text fits
@@ -317,6 +351,11 @@ public final class MovieRenderer {
 						cg.dispose();
 					}
 
+					if (tl.legendShown != null && frame < tl.legendShown.length && tl.legendShown[frame]) {
+						final Graphics2D lg = bi.createGraphics();
+						drawLegend(lg, tl.legendColors, tl.legendTexts, width, height);
+						lg.dispose();
+					}
 					ImageIO.write(bi, "png", new File(imagesDir, String.format("img-%04d.png", frame)));
 					final int n = done.incrementAndGet();
 					if (n % 25 == 0 || n == total)

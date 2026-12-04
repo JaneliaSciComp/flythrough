@@ -99,15 +99,13 @@ java -jar target/flythrough-0.0.1-SNAPSHOT.jar --config movie-config.json
 ```
 
 Writes `img-0000.png`, `img-0001.png`, … into an `images/` subfolder of the
-movie directory (so the frames stay separate from `movie-config.json`).
-Assemble into a video with e.g. ffmpeg:
+movie directory (so the frames stay separate from `movie-config.json`), then
+encodes them at the config's FPS into `<moviePath>/movie.mp4` with `ffmpeg`
+(H.264, padded to even dimensions). `ffmpeg` must be on the `PATH`; if it is
+missing, a warning is printed and the PNGs are left as they are.
 
-```bash
-cd <moviePath>/images
-ffmpeg -r 60 -i img-%04d.png -c:v libx264 -pix_fmt yuv420p ../movie.mp4
-```
-
-(For a multi-volume movie this is the `combined/images` folder.)
+(A multi-volume movie also gets a `movie.mp4` per panel, and one for the tiled
+movie in the output directory.)
 
 ### 4. Multi-volume movies (several volumes side by side)
 
@@ -384,7 +382,7 @@ voxel size divided by `expansionFactor`.
   (the volume-extent box in the corner) is a navigation aid: it stays in the
   interactive viewer but is not drawn into the movie, its thumbnails, or the
   multi-volume preview.
-- PNG frame-sequence output (no built-in video encoding).
+- Video encoding shells out to `ffmpeg`; without it you get the PNG sequence only.
 - Multi-volume panels share no timing — match their frame counts by hand if you
   don't want the short ones to freeze.
 

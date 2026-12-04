@@ -150,7 +150,8 @@ public class Flythrough implements Callable<Void> {
 			System.out.println("Panel: " + cfg.dataPath);
 			render(cfg);
 		}
-		MultiMovie.compose(imageDirs(cfgs), new File(outDir, "images"), columns);
+		final File images = new File(outDir, "images");
+		MovieRenderer.encode(images, cfgs.get(0).fps, MultiMovie.compose(imageDirs(cfgs), images, columns));
 		Notify.send("Render done", cfgs.size() + " panels tiled into " + outDir + " in " + Notify.elapsed(start));
 		System.exit(0);
 	}
@@ -192,6 +193,7 @@ public class Flythrough implements Callable<Void> {
 			System.out.println("Rendering " + tl.totalFrames() + " frames to " + cfg.moviePath);
 
 			MovieRenderer.recordMovie(bdv.getBdvHandle().getViewerPanel(), cfg, tl);
+			MovieRenderer.encode(new File(cfg.moviePath, "images"), cfg.fps, tl.totalFrames());
 		} finally {
 			// multi-volume renders call this once per panel: don't leak a viewer each time
 			SwingUtilities.invokeLater(() -> bdv.getBdvHandle().close());

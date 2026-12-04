@@ -172,9 +172,9 @@ public final class MultiMovie {
 	/**
 	 * Tile the PNG sequences of {@code imageDirs} into {@code outDir} as
 	 * {@code img-0000.png}, … The output is as long as the longest input; shorter
-	 * panels freeze on their last frame.
+	 * panels freeze on their last frame. Returns the number of frames written.
 	 */
-	public static void compose(final List<File> imageDirs, final File outDir, final int columns) throws IOException {
+	public static int compose(final List<File> imageDirs, final File outDir, final int columns) throws IOException {
 
 		final List<File[]> seqs = new ArrayList<>();
 		int n = 0;
@@ -197,6 +197,7 @@ public final class MultiMovie {
 			ImageIO.write(tile(panels, columns), "png", out);
 			System.out.println(out);
 		}
+		return n;
 	}
 
 	/** Self-check: {@code java -ea -cp … org.janelia.flythrough.core.MultiMovie} */

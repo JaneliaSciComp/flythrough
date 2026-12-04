@@ -476,7 +476,8 @@ public class MultiFrame extends JFrame {
 				if (render)
 					for (final MovieConfig c : cfgs)
 						Flythrough.render(c);
-				MultiMovie.compose(Flythrough.imageDirs(cfgs), new File(out, "images"), columns);
+				final File images = new File(out, "images");
+				MovieRenderer.encode(images, cfgs.get(0).fps, MultiMovie.compose(Flythrough.imageDirs(cfgs), images, columns));
 				return null;
 			}
 

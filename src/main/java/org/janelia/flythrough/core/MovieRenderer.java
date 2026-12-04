@@ -260,6 +260,31 @@ public final class MovieRenderer {
 	 * once. The image blocks themselves are shared through the source's cache, so
 	 * the expensive part (CLAHE on first touch) is computed once and reused.</p>
 	 */
+	/**
+	 * Encode the first {@code frames} PNGs of {@code imagesDir} into
+	 * {@code movie.mp4} beside it with ffmpeg. Capped at {@code frames} so stale
+	 * frames from a longer earlier render are left out. Warns and leaves the PNGs
+	 * if ffmpeg is missing or fails.
+	 */
+	public static void encode(final File imagesDir, final int fps, final int frames) {
+		final File mp4 = new File(imagesDir.getParentFile(), "movie.mp4");
+		try {
+			final int exit = new ProcessBuilder("ffmpeg", "-y", "-loglevel", "error",
+					"-framerate", Integer.toString(Math.max(1, fps)),
+					"-i", new File(imagesDir, "img-%04d.png").getPath(),
+					"-frames:v", Integer.toString(frames),
+					// h.264 in yuv420p needs even dimensions
+					"-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+					"-c:v", "libx264", "-pix_fmt", "yuv420p", mp4.getPath())
+					.inheritIO().start().waitFor();
+			System.out.println(exit == 0 ? "Wrote " + mp4 : "warning: ffmpeg exited with " + exit + ", frames are in " + imagesDir);
+		} catch (final IOException e) {
+			System.out.println("warning: could not run ffmpeg (" + e.getMessage() + "), frames are in " + imagesDir);
+		} catch (final InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
+	}
+
 	public static void recordMovie(
 			final ViewerPanel viewer,
 			final MovieConfig cfg,

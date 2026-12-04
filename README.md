@@ -40,8 +40,9 @@ java -jar target/flythrough-0.0.1-SNAPSHOT.jar
 - **Navigate**: the same BigDataViewer window; Pan / zoom / scroll to a view you
   like and press **T** to capture it as a key point. Key points are stored, in
   order, as the full viewer transform, so rotation is preserved.
-- **Verify**: each key point gets a thumbnail. Set the number of **frames** and
-  the **acceleration** curve for each segment between key points, optionally
+- **Verify**: each key point gets a thumbnail. Set the duration in **seconds** and
+  the **acceleration** curve for each segment between key points (the config
+  stores them as frames, at the movie's FPS), optionally
   **hold** on the first key point, and optionally **return to the first key
   point** at the end. Drag thumbnails to reorder. Save the config and/or render.
 

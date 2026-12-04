@@ -112,9 +112,9 @@ public class VerifyFrame extends JFrame {
 
 	// hold / return editors
 	private final JCheckBox holdEnabled = new JCheckBox("Hold on first key point");
-	private final JSpinner holdFrames = new JSpinner(new SpinnerNumberModel(120, 0, 100000, 10));
+	private final JSpinner holdSeconds = secondsSpinner();
 	private final JCheckBox returnEnabled = new JCheckBox("Return to first key point at end");
-	private final JSpinner returnFrames = new JSpinner(new SpinnerNumberModel(120, 0, 100000, 10));
+	private final JSpinner returnSeconds = secondsSpinner();
 	private final JComboBox<String> returnAccel = new JComboBox<>(MovieRenderer.ACCEL_NAMES);
 
 	// captions
@@ -161,8 +161,8 @@ public class VerifyFrame extends JFrame {
 		final JPanel holdEditor = new JPanel(new FlowLayout(FlowLayout.LEFT));
 		holdEditor.setBorder(BorderFactory.createTitledBorder("Start"));
 		holdEditor.add(holdEnabled);
-		holdEditor.add(new JLabel("frames:"));
-		holdEditor.add(holdFrames);
+		holdEditor.add(new JLabel("seconds:"));
+		holdEditor.add(holdSeconds);
 
 		labelsPanel.setLayout(new BoxLayout(labelsPanel, BoxLayout.Y_AXIS));
 		addLabel.addActionListener(e -> {
@@ -180,8 +180,8 @@ public class VerifyFrame extends JFrame {
 		final JPanel returnEditor = new JPanel(new FlowLayout(FlowLayout.LEFT));
 		returnEditor.setBorder(BorderFactory.createTitledBorder("End"));
 		returnEditor.add(returnEnabled);
-		returnEditor.add(new JLabel("frames:"));
-		returnEditor.add(returnFrames);
+		returnEditor.add(new JLabel("seconds:"));
+		returnEditor.add(returnSeconds);
 		returnEditor.add(new JLabel("acceleration:"));
 		returnEditor.add(returnAccel);
 
@@ -317,12 +317,13 @@ public class VerifyFrame extends JFrame {
 			if (position == 0) {
 				timing.add(new JLabel("start of movie (use \"Hold\" above to pause here)"));
 			} else {
-				final JSpinner frames = new JSpinner(new SpinnerNumberModel(Math.max(0, row.frames), 0, 100000, 10));
-				frames.addChangeListener(e -> row.frames = (Integer) frames.getValue());
+				final JSpinner frames = secondsSpinner();
+				frames.setValue(toSeconds(row.frames));
+				frames.addChangeListener(e -> row.frames = toFrames(frames));
 				final JComboBox<String> accel = new JComboBox<>(MovieRenderer.ACCEL_NAMES);
 				accel.setSelectedIndex(clampAccelIndex(row.accel));
 				accel.addActionListener(e -> row.accel = accel.getSelectedIndex());
-				timing.add(new JLabel("frames in:"));
+				timing.add(new JLabel("seconds in:"));
 				timing.add(frames);
 				timing.add(new JLabel("accel:"));
 				timing.add(accel);
@@ -332,9 +333,10 @@ public class VerifyFrame extends JFrame {
 			final JPanel annotate = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
 			annotate.setAlignmentX(LEFT_ALIGNMENT);
 			if (position > 0) {
-				final JSpinner hold = new JSpinner(new SpinnerNumberModel(Math.max(0, row.kp.holdFrames), 0, 100000, 10));
-				hold.setToolTipText("Frames to pause here before moving on; annotations show during the pause");
-				hold.addChangeListener(e -> row.kp.holdFrames = (Integer) hold.getValue());
+				final JSpinner hold = secondsSpinner();
+				hold.setValue(toSeconds(row.kp.holdFrames));
+				hold.setToolTipText("Seconds to pause here before moving on; annotations show during the pause");
+				hold.addChangeListener(e -> row.kp.holdFrames = toFrames(hold));
 				annotate.add(new JLabel("hold:"));
 				annotate.add(hold);
 			}
@@ -423,6 +425,19 @@ public class VerifyFrame extends JFrame {
 		rebuildRows();
 	}
 
+	/** Timing is edited in seconds but stored in frames, so the config and renderer are unchanged. */
+	private static JSpinner secondsSpinner() {
+		return new JSpinner(new SpinnerNumberModel(2.0, 0.0, 100000.0, 0.5));
+	}
+
+	private double toSeconds(final int frames) {
+		return Math.max(0, frames) / (double) Math.max(1, cfg.fps);
+	}
+
+	private int toFrames(final JSpinner seconds) {
+		return (int) Math.round(((Number) seconds.getValue()).doubleValue() * Math.max(1, cfg.fps));
+	}
+
 	private static int clampAccelIndex(final int accel) {
 		return Math.max(0, Math.min(MovieRenderer.ACCEL_NAMES.length - 1, accel));
 	}
@@ -431,9 +446,9 @@ public class VerifyFrame extends JFrame {
 
 	private void loadTimingFromConfig() {
 		holdEnabled.setSelected(cfg.holdFirstFrames > 0);
-		holdFrames.setValue(Math.max(0, cfg.holdFirstFrames));
+		holdSeconds.setValue(toSeconds(cfg.holdFirstFrames));
 		returnEnabled.setSelected(cfg.returnToFirst);
-		returnFrames.setValue(Math.max(0, cfg.returnFrames));
+		returnSeconds.setValue(toSeconds(cfg.returnFrames));
 		returnAccel.setSelectedIndex(clampAccelIndex(cfg.returnAccel));
 	}
 
@@ -447,9 +462,9 @@ public class VerifyFrame extends JFrame {
 		cfg.keyPoints = kps;
 		cfg.segments = segs;
 		cfg.syncSegments(); // pins segments[0] to a no-op (start point has no incoming motion)
-		cfg.holdFirstFrames = holdEnabled.isSelected() ? (Integer) holdFrames.getValue() : 0;
+		cfg.holdFirstFrames = holdEnabled.isSelected() ? toFrames(holdSeconds) : 0;
 		cfg.returnToFirst = returnEnabled.isSelected();
-		cfg.returnFrames = (Integer) returnFrames.getValue();
+		cfg.returnFrames = toFrames(returnSeconds);
 		cfg.returnAccel = returnAccel.getSelectedIndex();
 	}
 
@@ -596,7 +611,7 @@ public class VerifyFrame extends JFrame {
 						r.kp.holdFrames = 3 * Math.max(1, cfg.fps);
 					if (!edited.isEmpty() && k == 0 && !holdEnabled.isSelected()) {
 						holdEnabled.setSelected(true);
-						holdFrames.setValue(3 * Math.max(1, cfg.fps));
+						holdSeconds.setValue(3.0);
 					}
 				}
 				rerenderThumb(r);

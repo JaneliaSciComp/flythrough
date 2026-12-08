@@ -234,6 +234,8 @@ first, then the rotation, both about the centre of the level-0 voxel grid.
 
 They ride on the **source transform**, so they move the data rather than the
 camera, and navigating and capturing afterwards works in the re-oriented frame.
+A movie without key points opens on the whole volume, fitted and centred, in its
+set orientation.
 
 A key point stores a source-voxel-to-screen mapping, which means it *absorbs*
 the orientation it was captured under. Changing the orientation of a movie that

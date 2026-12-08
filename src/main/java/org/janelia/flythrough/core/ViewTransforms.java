@@ -36,6 +36,8 @@ import javax.swing.SwingUtilities;
 import org.janelia.flythrough.MovieConfig;
 
 import bdv.viewer.ViewerPanel;
+import net.imglib2.FinalInterval;
+import net.imglib2.Interval;
 import net.imglib2.realtransform.AffineTransform3D;
 
 /**
@@ -321,7 +323,57 @@ public final class ViewTransforms {
 	}
 
 	/**
-	 * Open a viewer where the movie starts: its first key point, if it has any.
+	 * The whole volume, fitted and centred on a {@code width} &times;
+	 * {@code height} canvas, turned and mirrored as its source transform says.
+	 *
+	 * <p>BigDataViewer's own opening view turns the volume back to its raw voxel
+	 * axes, which cancels the orientation: a movie set to rotate 90&deg; would
+	 * still open, and be captured, unrotated. This view only scales and
+	 * translates, so whatever turn the source carries shows on screen.</p>
+	 *
+	 * @param sourceTransform level-0 source to world
+	 * @param interval the level-0 voxel grid
+	 */
+	public static AffineTransform3D orientedView(
+			final AffineTransform3D sourceTransform,
+			final Interval interval,
+			final int width,
+			final int height) {
+
+		// world bounding box of the voxel grid's outer edges
+		final double[] lo = {Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY};
+		final double[] hi = {Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY};
+		final double[] corner = new double[3];
+		final double[] world = new double[3];
+		for (int i = 0; i < 8; ++i) {
+			for (int d = 0; d < 3; ++d)
+				corner[d] = (i >> d & 1) == 0 ? interval.min(d) - 0.5 : interval.max(d) + 0.5;
+			sourceTransform.apply(corner, world);
+			for (int d = 0; d < 2; ++d) {
+				lo[d] = Math.min(lo[d], world[d]);
+				hi[d] = Math.max(hi[d], world[d]);
+			}
+		}
+		final double s = Math.min(width / (hi[0] - lo[0]), height / (hi[1] - lo[1]));
+
+		// centred on the middle slice, as BigDataViewer opens
+		final double[] centre = new double[3];
+		sourceTransform.apply(new double[]{
+				(interval.min(0) + interval.max(0)) / 2.0,
+				(interval.min(1) + interval.max(1)) / 2.0,
+				Math.round((interval.min(2) + interval.max(2)) / 2.0)}, centre);
+
+		final AffineTransform3D t = new AffineTransform3D();
+		t.set(
+				s, 0, 0, width / 2.0 - s * (lo[0] + hi[0]) / 2,
+				0, s, 0, height / 2.0 - s * (lo[1] + hi[1]) / 2,
+				0, 0, s, -s * centre[2]);
+		return t;
+	}
+
+	/**
+	 * Open a viewer where the movie starts: its first key point, if it has any;
+	 * otherwise the whole volume in its set orientation (see {@link #orientedView}).
 	 *
 	 * <p>Only for a freshly opened viewer. A reload restores whatever the user was
 	 * looking at, and doing both would race on the event queue.</p>
@@ -330,10 +382,17 @@ public final class ViewTransforms {
 	 * before it has a centre to place the view against.</p>
 	 */
 	public static void showFirstKeyPoint(final ViewerPanel vp, final MovieConfig cfg) {
-		if (cfg.keyPoints.isEmpty())
+		if (!cfg.keyPoints.isEmpty()) {
+			final KeyPoint first = cfg.keyPoints.get(0);
+			SwingUtilities.invokeLater(() -> restore(vp, first));
 			return;
-		final KeyPoint first = cfg.keyPoints.get(0);
-		SwingUtilities.invokeLater(() -> restore(vp, first));
+		}
+		SwingUtilities.invokeLater(() -> {
+			if (vp.getWidth() <= 0 || vp.getHeight() <= 0 || vp.state().getSources().isEmpty())
+				return;
+			final Interval grid = vp.state().getSources().get(0).getSpimSource().getSource(0, 0);
+			vp.state().setViewerTransform(orientedView(sourceTransform(vp), grid, vp.getWidth(), vp.getHeight()));
+		});
 	}
 
 	/** Self-check: {@code java -ea -cp … org.janelia.flythrough.core.ViewTransforms} */
@@ -442,6 +501,25 @@ public final class ViewTransforms {
 		final AffineTransform3D backAgain = orientationDelta(true, false, 55, false, false, 0);
 		there.preConcatenate(backAgain);
 		assert nearIdentity(there) : "a change and its reverse should cancel";
+
+		// the opening view shows the orientation instead of undoing it: a key point
+		// captured from it carries the turn and the flip, and the volume fits centred
+		final Interval grid = new FinalInterval(new long[]{0, 0, 0}, new long[]{199, 99, 9});
+		final double[] mid = {100, 50, 5};
+		for (final double deg : new double[]{0, 90, 270})
+			for (final boolean rx : new boolean[]{false, true}) {
+				final AffineTransform3D src = orientation(rx, false, deg, mid);
+				final AffineTransform3D opened = orientedView(src, grid, 400, 300).concatenate(src);
+				final AffineTransform3D turn = orientation(rx, false, deg, new double[3]);
+				final double s = Math.hypot(opened.get(0, 0), opened.get(1, 0));
+				for (int r = 0; r < 2; ++r)
+					for (int col = 0; col < 2; ++col)
+						assert near(opened.get(r, col), s * turn.get(r, col)) : "opening view lost the orientation at " + deg + (rx ? " flipped" : "");
+				final double[] c = apply(opened, new double[]{99.5, 49.5, 5});
+				assert near(c[0], 200) && near(c[1], 150) : "volume not centred: " + str(c);
+				// 200 x 100 voxels turned 90 degrees is 100 x 200, which fits 300 high at 1.5 px per voxel
+				assert near(s, deg % 180 == 0 ? 2.0 : 1.5) : "volume not fitted, " + s + " px/voxel at " + deg;
+			}
 
 		System.out.println("ViewTransforms self-check OK");
 	}
